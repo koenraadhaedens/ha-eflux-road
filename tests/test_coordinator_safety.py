@@ -1,14 +1,16 @@
 """Exercise the start decision against fake Home Assistant and Road responses."""
 
 import asyncio
+import base64
 import importlib
+import json
 import sys
 import time
 import types
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 def module(name):
@@ -48,6 +50,7 @@ c = importlib.import_module("eflux_road.coordinator")
 
 class Entry:
     def __init__(self):
+        self.entry_id = "entry"
         self.data = {"evse_id": "station", "evse_uid": "uid", "connector_id": "1",
                      "location_id": "location", "card_identifier": "card"}
         self.options = {}
@@ -58,15 +61,34 @@ class Entries:
         entry.data = data
 
 
-class Road:
+class Road(c.EFluxClient):
     def __init__(self):
         self.active = [{"status": "COMPLETED"} for _ in range(9)]
         self.history = [{"id": "old", "status": "COMPLETED"}]
         self.starts = 0
         self.start_status = 500
         self.stops = []
+        self.controllers = []
+        self.sessions = []
+        self.details = {}
+        self.optional_calls = []
+        self.optional_errors = {}
 
     async def request(self, method, path, **kwargs):
+        if path.startswith("/2/"):
+            self.optional_calls.append(path)
+            name = "tariff" if path.endswith("/evse-controllers/search") else (
+                "history" if path.endswith("/sessions/search/fast") else "details"
+            )
+            if name in self.optional_errors:
+                raise self.optional_errors[name]
+            if name == "details":
+                return {"data": self.details}
+            records = self.controllers if name == "tariff" else self.sessions
+            skip = kwargs["payload"]["skip"]
+            return {"data": records[skip:skip + 20], "meta": {
+                "total": len(records), "limit": 20, "skip": skip,
+            }}
         if path == "/1/cards/mine":
             return [{"status": "ACTIVE", "tokenId": "token", "token": {"id": "token", "visualNumber": "card"}}]
         if path == "/1/active-sessions/mine":
@@ -446,6 +468,200 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
         self.road.history[-1]["evseId"] = "other"
         data = await self.coordinator._async_update_data()
         self.assertIsNone(data["session_energy"])
+
+
+class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.entry, self.road = Entry(), Road()
+        self.hass = types.SimpleNamespace(config_entries=Entries(), data={})
+        self.coordinator = c.EFluxCoordinator(self.hass, self.entry, self.road)
+        self.coordinator.ensure_session = AsyncMock()
+        self.road.controllers = [{
+            "id": "controller", "costSettings": [{
+                "connectorId": 1, "currency": "EUR",
+                "enableEnergyMarketTracking": False, "surchargePerKwh": 0,
+                "pricePerSession": 0, "pricePerHour": 0, "pricePerKwh": 0.55,
+            }],
+        }]
+        self.road.sessions = [{
+            "id": "finished", "locationId": "location", "evseControllerId": "controller",
+            "connectorId": 1, "startedAt": "2026-12-01T10:00:00Z",
+            "endedAt": "2026-12-01T11:00:00Z", "createdAt": "2026-12-01T10:00:00Z",
+            "durationSeconds": 3600, "kwh": 12.3, "status": "COMPLETED",
+            "currency": "EUR", "totalCost": 6.765, "totalPrice": 9,
+            "energyCosts": 6.765, "vatInfo": {"vatPercentage": 21},
+            "priceWithFX": {"originalCurrency": "EUR", "targetAmountWithVAT": 8.18565},
+            "private": "private-customer-value",
+        }]
+
+    def active_session(self, identifier="live"):
+        self.road.history = [{
+            "id": "remote", "status": "ACTIVE", "connectorId": "1", "evseId": "station",
+            "activeSession": {"id": identifier, "kwh": 1.2, "status": "ACTIVE"},
+        }]
+        self.road.details = {
+            "id": identifier, "kwh": 1.2, "durationSeconds": 600,
+            "currency": "EUR", "totalCost": 0.66,
+        }
+
+    async def test_history_tariff_and_linked_session_details(self):
+        self.active_session()
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["session_energy"], 1.2)
+        self.assertEqual(self.coordinator.current_session.duration, 600)
+        self.assertEqual(self.coordinator.current_session.cost, 0.66)
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+        self.assertEqual(self.coordinator.last_session.cost, 6.765)
+        self.assertIsNotNone(self.coordinator.last_session.ended.tzinfo)
+        self.assertEqual(self.coordinator.last_session.attributes["totalPrice"], 9)
+        self.assertEqual(self.coordinator.last_session.attributes["vat_percentage"], 21)
+        self.assertEqual(self.coordinator.tariff.energy, 0.55)
+        self.assertEqual(self.coordinator.tariff.start, 0)
+        self.assertEqual(self.coordinator.tariff.time, 0)
+        self.assertNotIn("private", json.dumps(self.coordinator.last_session.attributes))
+        self.assertEqual(self.road.starts, 0)
+        self.assertEqual(self.road.stops, [])
+
+    async def test_no_active_session_makes_no_detail_request_and_clears_previous_values(self):
+        self.active_session()
+        await self.coordinator._async_update_data()
+        calls = sum(path.startswith("/2/sessions/") for path in self.road.optional_calls)
+        self.road.history = []
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session)
+        self.assertEqual(self.coordinator.optional_status["details"], "no_active_session")
+        self.assertEqual(sum(path.startswith("/2/sessions/") for path in self.road.optional_calls), calls)
+
+    async def test_missing_fields_nulls_invalid_numbers_and_dynamic_tariff(self):
+        self.active_session()
+        self.road.details = {"id": "live", "totalCost": None, "kwh": False}
+        self.road.sessions[0].update(
+            kwh="NaN", durationSeconds=-1, totalCost=None, currency=None, endedAt=None,
+        )
+        self.road.controllers[0]["costSettings"][0]["enableEnergyMarketTracking"] = True
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session.cost)
+        self.assertIsNone(self.coordinator.current_session.energy)
+        self.assertIsNone(self.coordinator.last_session.energy)
+        self.assertIsNone(self.coordinator.last_session.duration)
+        self.assertIsNone(self.coordinator.last_session.ended)
+        self.assertEqual(self.coordinator.last_session.status, "COMPLETED")
+        self.assertIsNone(self.coordinator.tariff.energy)
+        self.assertEqual(self.coordinator.tariff.start, 0)
+
+    async def test_optional_failures_preserve_connector_and_last_good_values(self):
+        await self.coordinator._async_update_data()
+        for resource in ("tariff", "history"):
+            for error in (
+                c.EFluxRequestError(403), c.EFluxRequestError(404),
+                c.EFluxRequestError(429, 7200), c.EFluxRequestError(503),
+                c.EFluxError("Invalid E-Flux response"),
+            ):
+                with self.subTest(resource=resource, error=str(error)):
+                    self.road.optional_errors = {resource: error}
+                    self.coordinator._optional_due[resource] = 0
+                    self.coordinator._optional_limited_until[resource] = 0
+                    updated = self.coordinator.optional_updated[resource]
+                    data = await self.coordinator._async_update_data()
+                    self.assertEqual(data["connector"], "CHARGING")
+                    self.assertEqual(self.coordinator.tariff.energy, 0.55)
+                    self.assertEqual(self.coordinator.last_session.energy, 12.3)
+                    self.assertNotEqual(self.coordinator.optional_status[resource], "ok")
+                    self.assertEqual(self.coordinator.optional_updated[resource], updated)
+                    if isinstance(error, c.EFluxRequestError) and error.status == 429:
+                        self.assertGreater(self.coordinator._optional_due[resource] - time.monotonic(), 7190)
+
+    async def test_optional_requests_are_throttled_and_new_session_never_reuses_old_cost(self):
+        self.active_session()
+        await self.coordinator._async_update_data()
+        calls = len(self.road.optional_calls)
+        await self.coordinator._async_update_data()
+        self.assertEqual(len(self.road.optional_calls), calls)
+        self.active_session("different")
+        self.road.optional_errors["details"] = c.EFluxRequestError(503)
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["connector"], "CHARGING")
+        self.assertIsNone(self.coordinator.current_session)
+
+    async def test_history_paginates_before_matching_selected_controller(self):
+        selected = self.road.sessions[0]
+        self.road.sessions = [{**selected, "evseControllerId": "other"} for _ in range(20)] + [selected]
+        await self.coordinator._async_update_data()
+        self.assertEqual(self.coordinator.history_records, 21)
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+        self.assertEqual(sum(path.endswith("/sessions/search/fast") for path in self.road.optional_calls), 2)
+
+    async def test_new_session_does_not_bypass_detail_rate_limit(self):
+        self.active_session()
+        self.road.optional_errors["details"] = c.EFluxRequestError(429, 3600)
+        await self.coordinator._async_update_data()
+        calls = sum(path.startswith("/2/sessions/") for path in self.road.optional_calls)
+        self.active_session("different")
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session)
+        self.assertEqual(sum(path.startswith("/2/sessions/") for path in self.road.optional_calls), calls)
+
+    async def test_multiple_controllers_are_not_guessed_from_connector_number(self):
+        self.road.controllers.append({**self.road.controllers[0], "id": "other"})
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["connector"], "CHARGING")
+        self.assertIsNone(self.coordinator.tariff)
+        self.assertIsNone(self.coordinator.last_session)
+        self.assertEqual(self.coordinator.optional_status["tariff"], "ambiguous_controller")
+        self.assertFalse(any(path.endswith("/sessions/search/fast") for path in self.road.optional_calls))
+
+    async def test_missing_tariff_does_not_prevent_history_for_a_unique_controller(self):
+        self.road.controllers[0]["costSettings"] = None
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.tariff)
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+
+    async def test_optional_auth_failure_requires_reauthentication(self):
+        self.road.optional_errors["tariff"] = c.EFluxAuthError("E-Flux authentication failed")
+        with self.assertRaises(c.ConfigEntryAuthFailed):
+            await self.coordinator._async_update_data()
+
+    async def test_malformed_jwt_requires_reauthentication_without_sending_requests(self):
+        for claims in ([], {"exp": "NaN"}, {"exp": True}):
+            encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+            self.road.token = f"header.{encoded}.signature"
+            coordinator = c.EFluxCoordinator(self.hass, self.entry, self.road)
+            with self.assertRaises(c.ConfigEntryAuthFailed):
+                await coordinator._async_update_data()
+        self.assertEqual(self.road.optional_calls, [])
+
+    async def test_expired_jwt_reuses_paired_refresh_and_persists_credentials(self):
+        def token(expiry):
+            encoded = base64.urlsafe_b64encode(json.dumps({"exp": expiry}).encode()).decode().rstrip("=")
+            return f"header.{encoded}.signature"
+
+        self.road.token = token(time.time() - 10)
+        self.road.device_token = "old-device"
+        self.road.refresh_requested = False
+        renewed = token(time.time() + 7200)
+
+        async def rotate():
+            self.road.token = renewed
+            self.road.device_token = "new-device"
+            return renewed, "new-device"
+
+        self.road.refresh = AsyncMock(side_effect=rotate)
+        coordinator = c.EFluxCoordinator(self.hass, self.entry, self.road)
+        data = await coordinator._async_update_data()
+        self.assertEqual(data["connector"], "CHARGING")
+        self.road.refresh.assert_awaited_once()
+        self.assertEqual(self.entry.data["session_token"], renewed)
+        self.assertEqual(self.entry.data["device_token"], "new-device")
+
+    async def test_diagnostics_exclude_config_raw_bodies_and_identifiers(self):
+        await self.coordinator._async_update_data()
+        self.hass.data["eflux_road"] = {self.entry.entry_id: self.coordinator}
+        diagnostics = importlib.import_module("eflux_road.diagnostics")
+        result = await diagnostics.async_get_config_entry_diagnostics(self.hass, self.entry)
+        serialized = json.dumps(result)
+        for secret in ("session_token", "device_token", "card_identifier", "location", "controller", "private"):
+            self.assertNotIn(secret, serialized)
+        self.assertEqual(result["optional_resources"]["history"]["status"], "ok")
 
 
 if __name__ == "__main__":

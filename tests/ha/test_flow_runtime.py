@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.eflux_road.api import EFluxClient
 from custom_components.eflux_road.config_flow import session_export
 from custom_components.eflux_road.const import DOMAIN
 
@@ -12,7 +13,7 @@ from custom_components.eflux_road.const import DOMAIN
 @pytest.fixture
 def client():
     with patch("custom_components.eflux_road.config_flow.EFluxClient") as cls:
-        instance = cls.return_value
+        instance = cls.return_value = EFluxClient(AsyncMock())
         instance.token = "synthetic"
         instance.device_token = "synthetic-device"
         instance.validate = AsyncMock(return_value={"email": "example@example.invalid"})
@@ -106,6 +107,8 @@ async def test_entry_loads_entities_and_data_updates_do_not_reload(hass):
     entry.add_to_hass(hass)
 
     async def request(method, path, **kwargs):
+        if path.endswith("/evse-controllers/search"):
+            return {"data": [], "meta": {"total": 0, "limit": 20, "skip": 0}}
         if path == "/1/cards/mine":
             return [{"status": "ACTIVE", "tokenId": "t", "token": {"id": "t", "visualNumber": "TEST1234"}}]
         if path == "/1/active-sessions/mine":
@@ -117,9 +120,9 @@ async def test_entry_loads_entities_and_data_updates_do_not_reload(hass):
                 "status": "AVAILABLE", "maxPower": 11, "connectors": [{"id": "1"}]}]}]
         raise AssertionError(path)
 
-    with (patch("custom_components.eflux_road.EFluxClient") as cls,
+    with (patch("custom_components.eflux_road.api.EFluxClient.request", new_callable=AsyncMock) as mock_request,
           patch("custom_components.eflux_road.coordinator.EFluxCoordinator.ensure_session", new_callable=AsyncMock)):
-        cls.return_value.request = AsyncMock(side_effect=request)
+        mock_request.side_effect = request
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         states = {state.entity_id: state for state in hass.states.async_all()}

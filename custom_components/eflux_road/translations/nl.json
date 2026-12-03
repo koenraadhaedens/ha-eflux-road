@@ -1,4 +1,19 @@
 {
+  "entity": {
+    "sensor": {
+      "current_session_duration": {"name": "Duur huidige sessie"},
+      "current_session_cost": {"name": "Backendkosten huidige sessie"},
+      "last_session_energy": {"name": "Energie laatste sessie"},
+      "last_session_start": {"name": "Begin laatste sessie"},
+      "last_session_end": {"name": "Einde laatste sessie"},
+      "last_session_duration": {"name": "Duur laatste sessie"},
+      "last_session_cost": {"name": "Backendkosten laatste sessie"},
+      "last_session_status": {"name": "Status laatste sessie"},
+      "current_energy_tariff": {"name": "Ingesteld basisenergietarief"},
+      "start_tariff": {"name": "Starttarief"},
+      "time_tariff": {"name": "Uurtarief"}
+    }
+  },
   "config": {
     "step": {
       "user": {

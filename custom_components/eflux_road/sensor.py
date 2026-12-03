@@ -1,11 +1,12 @@
 """Status sensors for E-Flux by Road."""
 
+from dataclasses import dataclass
 from datetime import datetime
 import math
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfPower
+from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -32,9 +33,74 @@ SENSORS = (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class EFluxResourceSensorDescription(SensorEntityDescription):
+    """Map a sensor to an allowlisted normalized resource value."""
+
+    resource: str
+    value_key: str
+
+
+RESOURCE_SENSORS = (
+    EFluxResourceSensorDescription(
+        key="current_session_duration", translation_key="current_session_duration",
+        resource="current_session", value_key="duration", device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS, suggested_display_precision=0,
+    ),
+    EFluxResourceSensorDescription(
+        key="current_session_cost", translation_key="current_session_cost",
+        resource="current_session", value_key="cost", device_class=SensorDeviceClass.MONETARY,
+        suggested_display_precision=2,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_energy", translation_key="last_session_energy",
+        resource="last_session", value_key="energy", device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR, suggested_display_precision=3,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_start", translation_key="last_session_start",
+        resource="last_session", value_key="started", device_class=SensorDeviceClass.TIMESTAMP,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_end", translation_key="last_session_end",
+        resource="last_session", value_key="ended", device_class=SensorDeviceClass.TIMESTAMP,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_duration", translation_key="last_session_duration",
+        resource="last_session", value_key="duration", device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS, suggested_display_precision=0,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_cost", translation_key="last_session_cost",
+        resource="last_session", value_key="cost", device_class=SensorDeviceClass.MONETARY,
+        suggested_display_precision=2,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_status", translation_key="last_session_status",
+        resource="last_session", value_key="status", icon="mdi:ev-station",
+    ),
+    EFluxResourceSensorDescription(
+        key="current_energy_tariff", translation_key="current_energy_tariff",
+        resource="tariff", value_key="energy", suggested_display_precision=4,
+        icon="mdi:currency-eur",
+    ),
+    EFluxResourceSensorDescription(
+        key="start_tariff", translation_key="start_tariff", resource="tariff",
+        value_key="start", device_class=SensorDeviceClass.MONETARY, suggested_display_precision=2,
+    ),
+    EFluxResourceSensorDescription(
+        key="time_tariff", translation_key="time_tariff", resource="tariff",
+        value_key="time", suggested_display_precision=4, icon="mdi:timer-outline",
+    ),
+)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(EFluxSensor(coordinator, entry, description) for description in SENSORS)
+    async_add_entities([
+        *(EFluxSensor(coordinator, entry, description) for description in SENSORS),
+        *(EFluxResourceSensor(coordinator, entry, description) for description in RESOURCE_SENSORS),
+    ])
 
 
 class EFluxSensor(CoordinatorEntity, SensorEntity):
@@ -75,3 +141,58 @@ class EFluxSensor(CoordinatorEntity, SensorEntity):
             reason = (self.coordinator.data or {}).get("remote_reason")
             return {"cancelled_reason": reason}
         return None
+
+
+class EFluxResourceSensor(EFluxSensor):
+    """Expose optional data without depending on optional request success."""
+
+    entity_description: EFluxResourceSensorDescription
+
+    def __init__(self, coordinator, entry, description):
+        super().__init__(coordinator, entry, description)
+        self._attr_unique_id = f"{entry.unique_id or entry.data[CONF_EVSE_ID]}_{description.key}"
+
+    @property
+    def native_value(self):
+        resource = getattr(self.coordinator, self.entity_description.resource)
+        if resource is None:
+            return None
+        if self.entity_description.resource == "tariff" or self.entity_description.value_key == "cost":
+            if resource.currency is None:
+                return None
+        return getattr(resource, self.entity_description.value_key)
+
+    @property
+    def native_unit_of_measurement(self):
+        description = self.entity_description
+        resource = getattr(self.coordinator, description.resource)
+        if description.resource == "tariff" or description.value_key == "cost":
+            unit = resource.currency if resource else None
+            if unit and description.resource == "tariff":
+                if description.value_key == "energy":
+                    return f"{unit}/{UnitOfEnergy.KILO_WATT_HOUR}"
+                if description.value_key == "time":
+                    return f"{unit}/{UnitOfTime.HOURS}"
+            return unit
+        return description.native_unit_of_measurement
+
+    @property
+    def extra_state_attributes(self):
+        resource_name = self.entity_description.resource
+        resource = getattr(self.coordinator, resource_name)
+        name = {"current_session": "details", "last_session": "history", "tariff": "tariff"}[resource_name]
+        state = self.coordinator.optional_status[name]
+        updated = self.coordinator.optional_updated.get(name)
+        attributes = {
+            "resource_status": state,
+            "last_successful_update": updated.isoformat() if updated else None,
+            "stale": state not in {"ok", "empty", "no_active_session"},
+        }
+        if resource and (resource_name == "tariff" or self.entity_description.value_key == "cost"):
+            attributes.update(resource.attributes)
+        if self.entity_description.key == "last_session_status":
+            attributes.update(
+                history_records_examined=self.coordinator.history_records,
+                history_total=self.coordinator.history_total,
+            )
+        return attributes

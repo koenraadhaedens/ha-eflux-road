@@ -5,6 +5,7 @@ import importlib
 import sys
 import types
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import patch
 
 from aiohttp import ClientSession, web
@@ -17,6 +18,7 @@ api = importlib.import_module("eflux_road.api")
 
 async def main():
     seen = []
+    search_case = "ok"
     slow_started, finish_slow = asyncio.Event(), asyncio.Event()
 
     async def route(request):
@@ -27,6 +29,61 @@ async def main():
             request.headers.get("X-Device-Id"),
             request.headers.get("Content-Type"),
         ))
+        if request.path.startswith("/2/"):
+            if search_case in ("403", "404", "429", "503"):
+                return web.json_response(
+                    {"error": "private-customer-value"}, status=int(search_case),
+                    headers={"Retry-After": "120"},
+                )
+            if search_case == "malformed":
+                return web.Response(text="{invalid", content_type="application/json")
+            if request.path.startswith("/2/sessions/cpo/mine/"):
+                assert request.method == "GET"
+                detail = {
+                    "id": "private-session", "kwh": 12.3, "durationSeconds": 3600,
+                    "currency": "EUR", "totalCost": 6.765,
+                }
+                return web.json_response(detail if search_case == "unwrapped" else {"data": detail})
+            assert request.method == "POST"
+            payload = await request.json()
+            if request.path.endswith("/sessions/search/fast"):
+                assert payload == {
+                    "sort": {"order": "desc", "field": "createdAt"},
+                    "skip": 0, "currencyConvertMode": "to-eur", "limit": 20,
+                    "paymentStatuses": [], "paymentFlows": [],
+                }
+                records = [{
+                    "id": "private-session", "locationId": "private-location",
+                    "evseControllerId": "private-controller", "connectorId": 1,
+                    "kwh": 12.3, "totalCost": 6.765, "currency": "EUR",
+                }]
+                total = 1
+            else:
+                assert request.path.endswith("/evse-controllers/search")
+                assert payload["limit"] == 20
+                assert payload["skip"] in (0, 20)
+                total = 21
+                records = [{
+                    "id": f"private-controller-{index}",
+                    "costSettings": [{
+                        "connectorId": 1, "currency": "EUR",
+                        "enableEnergyMarketTracking": False, "surchargePerKwh": 0,
+                        "pricePerSession": 0, "pricePerHour": 0, "pricePerKwh": 0.55,
+                    }],
+                } for index in range(payload["skip"], min(payload["skip"] + 20, total))]
+            meta = {"total": total, "limit": 20, "skip": payload["skip"]}
+            if search_case == "bad-pagination":
+                meta["skip"] = 100
+            return web.json_response({"data": records, "meta": meta})
+        if request.path == "/1/cards/mine" and "case" in request.query:
+            case = request.query["case"]
+            if case == "malformed":
+                return web.Response(text="{invalid", content_type="application/json")
+            if case == "missing-data":
+                return web.json_response({"private-customer-key": "private-customer-value"})
+            return web.json_response(
+                {"error": {"message": "private-customer-value"}}, status=int(case),
+            )
         if request.path == "/1/auth/login":
             payload = await request.json()
             if payload["email"] == "verification":
@@ -35,7 +92,10 @@ async def main():
                 return web.json_response({"data": {"mfaRequired": True}})
             return web.json_response({"data": {"token": "login-token"}})
         if request.path == "/1/auth/whoami":
-            return web.json_response({"data": {"type": "user"}})
+            return web.json_response({
+                "data": {"type": "user", "email": "private-customer-value"},
+                "private-customer-key": "private-customer-value",
+            })
         if request.path == "/1/auth/refresh":
             assert request.headers.get("Authorization") == "Bearer login-token"
             assert request.headers.get("X-Device-Id") == "initial-device"
@@ -50,7 +110,35 @@ async def main():
             await finish_slow.wait()
             return web.json_response({"data": {}}, headers={"X-Token-Status": "refresh"})
         if request.path == "/1/remote-sessions/msp":
+            assert request.method == "POST"
+            assert await request.json() == {
+                "connectorId": "1", "evseUid": "uid", "locationId": "location",
+                "paymentType": "TOKEN", "tokenId": "private-token-id",
+            }
             return web.json_response({"error": {"message": "private"}}, status=500)
+        if request.path.endswith("/stop"):
+            assert request.method == "POST"
+            assert request.raw_path == "/1/remote-sessions/msp/private%2Fsession%3Fid/stop"
+            return web.json_response({"data": {}})
+        reads = {
+            "/1/active-sessions/mine": ("POST", {"limit": 50, "statuses": [
+                "ACTIVE", "PENDING", "CONGESTED", "IDLING", "RESERVATION",
+            ]}, [{"status": "ACTIVE", "kwh": 12.3}]),
+            "/1/remote-sessions/msp/mine": ("GET", None, []),
+            "/1/cards/mine": ("GET", None, [{"token": {"visualNumber": "private-card-number"}}]),
+            "/1/evse-controllers/mine": ("POST", {"limit": 100}, [{"locationId": "location"}]),
+            "/1/map/locations": ("POST", {"ids": ["location"]}, [{"id": "location"}]),
+        }
+        if request.path in reads:
+            method, payload, data = reads[request.path]
+            assert request.method == method
+            if payload is not None:
+                assert await request.json() == payload
+            if request.path == "/1/map/locations":
+                assert request.headers.get("Authorization") is None
+            else:
+                assert request.headers.get("Authorization") == "Bearer new-token"
+            return web.json_response({"data": data})
         raise web.HTTPNotFound()
 
     app = web.Application()
@@ -61,7 +149,8 @@ async def main():
     await server.start()
     port = server._server.sockets[0].getsockname()[1]
     try:
-        with patch.object(api, "API_URL", f"http://127.0.0.1:{port}"):
+        with (patch.object(api, "API_URL", f"http://127.0.0.1:{port}"),
+              TestCase().assertLogs(api.__name__, level="DEBUG") as captured):
             async with ClientSession() as session:
                 client = api.EFluxClient(session, device_token="initial-device")
                 assert await client.login("test", "password") == "login-token"
@@ -84,8 +173,57 @@ async def main():
                 assert client.token == "new-token"
                 assert client.device_token == "new-device"
                 assert not client.refresh_requested
+                assert await client.async_get_active_sessions() == [{"status": "ACTIVE", "kwh": 12.3}]
+                assert await client.async_get_remote_sessions() == []
+                assert await client.async_get_cards() == [{"token": {"visualNumber": "private-card-number"}}]
+                assert await client.async_get_controllers() == [{"locationId": "location"}]
+                assert await client.async_get_charge_points(["location"]) == [{"id": "location"}]
+                page = await client.async_get_session_history("private-location")
+                assert page.total == 1 and page.skip == 0 and page.limit == 20
+                assert page.records[0]["id"] == "private-session"
+                details = await client.async_get_session_details("private-session")
+                assert details["kwh"] == 12.3
+                search_case = "unwrapped"
+                assert await client.async_get_session_details("private-session") == details
+                search_case = "ok"
+                controllers = await client.async_get_tariff("private-location")
+                assert len(controllers) == 21
+                assert controllers[0]["costSettings"][0]["pricePerKwh"] == 0.55
+                for case in ("403", "404", "429", "503", "malformed", "bad-pagination"):
+                    search_case = case
+                    try:
+                        await client.async_get_session_history("private-location")
+                    except api.EFluxRequestError as err:
+                        assert err.status == int(case)
+                        if case == "429":
+                            assert err.retry_after == 120
+                    except api.EFluxError:
+                        assert case in ("malformed", "bad-pagination")
+                    else:
+                        raise AssertionError(f"Expected optional resource failure: {case}")
+                search_case = "ok"
+                await client.async_stop_session("private/session?id")
+                for code in (401, 403, 404, 429, 503):
+                    expected = api.EFluxAuthError if code in (401, 403) else api.EFluxRequestError
+                    try:
+                        await client.request("GET", f"/1/cards/mine?case={code}&secret=private-query")
+                    except expected as err:
+                        if isinstance(err, api.EFluxRequestError):
+                            assert err.status == code
+                    else:
+                        raise AssertionError(f"Expected HTTP {code} failure")
+                for case in ("malformed", "missing-data"):
+                    try:
+                        await client.request("GET", f"/1/cards/mine?case={case}")
+                    except api.EFluxError:
+                        pass
+                    else:
+                        raise AssertionError(f"Expected {case} failure")
                 try:
-                    await client.request("POST", "/1/remote-sessions/msp", payload={})
+                    await client.async_start_session(
+                        connector_id="1", evse_uid="uid", location_id="location",
+                        token_id="private-token-id",
+                    )
                 except api.EFluxRequestError as err:
                     assert err.status == 500
                     assert "private" not in str(err)
@@ -100,7 +238,24 @@ async def main():
                         raise AssertionError(f"{account} must require verification")
         assert sum(path == "/1/remote-sessions/msp" for _, path, *_ in seen) == 1
         assert any(path == "/1/auth/refresh" for _, path, *_ in seen)
-        print("Login, verificatie, apparaatgebonden sessievernieuwing en eenmalig 500-verzoek gecontroleerd.")
+        logs = "\n".join(captured.output)
+        for secret in (
+            "login-token", "rotated-token", "initial-device", "rotated-device",
+            "old-token", "new-token", "old-device", "new-device", "password",
+            "Authorization", "private", "?case=", "&secret=",
+        ):
+            assert secret not in logs, f"Sensitive value found in debug logging: {secret}"
+        assert "path=/1/remote-sessions/msp/{session_id}/stop" in logs
+        assert "path=/2/locations/cpo/{location_id}/sessions/search/fast" in logs
+        assert "path=/2/locations/cpo/{location_id}/evse-controllers/search" in logs
+        assert "path=/2/sessions/cpo/mine/{session_id}" in logs
+        assert "path=<unmapped>" in logs
+        assert "top_level_keys=['data', '<redacted>']" in logs
+        assert "path=/1/active-sessions/mine status=200 top_level_keys=['data'] records=1" in logs
+        assert "path=/1/remote-sessions/msp/mine status=200 top_level_keys=['data'] records=0" in logs
+        for code in (401, 403, 404, 429, 503):
+            assert f"path=/1/cards/mine status={code}" in logs
+        print("API methods, paired refresh, HTTP failures, malformed JSON and private debug logging checked.")
     finally:
         await runner.cleanup()
 

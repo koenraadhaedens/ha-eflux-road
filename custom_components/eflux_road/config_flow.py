@@ -60,15 +60,15 @@ def session_export(value: str) -> tuple[str, str | None]:
 async def discover(client):
     """Discover resources where the account exposes them; allow manual fallback."""
     try:
-        found_cards = cards(await client.request("GET", "/1/cards/mine"))
+        found_cards = cards(await client.async_get_cards())
     except EFluxError:
         found_cards = {}
     found_stations = []
     try:
-        controllers = await client.request("POST", "/1/evse-controllers/mine", payload={"limit": 100})
+        controllers = await client.async_get_controllers()
         ids = location_ids(controllers)
         if ids:
-            locations = await client.request("POST", "/1/map/locations", payload={"ids": ids}, auth=False)
+            locations = await client.async_get_charge_points(ids)
             found_stations = stations(locations)
     except EFluxError:
         pass

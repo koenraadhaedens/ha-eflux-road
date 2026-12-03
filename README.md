@@ -100,6 +100,86 @@ Deze stappen zijn bedoeld voor **Google Chrome op een computer**. Het commando w
 
 Behandel de volledige export als een wachtwoord: deel hem niet via chat, screenshots of GitHub. Zolang Road de gekoppelde sessie accepteert, ververst Home Assistant deze zelf. Log je uit, trekt Road het apparaat-token in, of faalt een vernieuwing, dan vraagt Home Assistant om opnieuw te configureren. Tot die tijd blokkeert de integratie een nieuwe start of stop liever dan met onzekere inloggegevens te handelen.
 
+## Sessies, kosten en tarieven
+
+De bestaande API-verzoeken staan centraal in `custom_components/eflux_road/api.py`.
+Authenticatie, de updatefrequentie van 30 seconden en de bestaande start- en
+stopbeveiligingen blijven ongewijzigd.
+
+Aanvullende sensoren tonen, wanneer de CPO-endpoints deze gegevens teruggeven:
+
+- Duur en backendkosten van de uniek gekoppelde huidige sessie.
+- Energie, begintijd, eindtijd, duur, backendkosten en status van de laatste
+  gevonden afgeronde sessie voor het gekozen laadpunt en de gekozen connector.
+- Het ingestelde basisenergietarief in API-valuta/kWh, het starttarief in
+  API-valuta per sessie en het uurtarief in API-valuta/h.
+
+Alleen de vastgelegde leesverzoeken worden gebruikt: CPO-sessiehistorie,
+sessiedetails en controllerzoekresultaten met `costSettings`. Het schrijvende
+`cost-settings`-endpoint wordt nooit aangeroepen. Bestaande start- en stopacties
+blijven apart beschikbaar en worden niet door deze uitleesfunctie aangeroepen.
+
+Historie wordt maximaal iedere vijf minuten opgehaald, tarieven iedere vijftien
+minuten en details van een gekoppelde actieve sessie iedere minuut. Een
+sessiewissel kan historie eerder verversen. Zoekverzoeken gebruiken pagina's
+van twintig records, met maximaal vijf pagina's per uitlezing. De laatste
+sessie is het eerste passende record met een terminale status of geldige eindtijd in de door
+`createdAt` aflopend gesorteerde historie, niet noodzakelijk het record met de
+laatste eindtijd. Dit is geen volledige historische export.
+
+De huidige configuratie bevat geen expliciete koppeling tussen controller-ID
+en EVSE-ID. Daarom zijn historie en tarieven alleen beschikbaar wanneer de
+locatie precies een EVSE en een controller bevat en de connector ondubbelzinnig
+matcht. Bij meerdere controllers/EVSEs blijft deze informatie onbekend; er wordt
+geen controller geraden op basis van een herhaald connectornummer.
+
+Backendkosten gebruiken uitsluitend `totalCost` met de teruggegeven `currency`.
+Dit is een CPO-backendwaarde, niet automatisch de uiteindelijke chauffeursprijs.
+Andere numerieke bedragen zoals `totalPrice`, kostencomponenten,
+vergoedingen en FX-bedragen blijven afzonderlijke attributen. Het vastgelegde
+historieverzoek gebruikt `currencyConvertMode: to-eur`; FX-bedragen worden niet
+stilzwijgend als vervangende sessiekosten gebruikt.
+Een btw-percentage bewijst niet dat een bedrag inclusief btw is: de integratie
+vermeldt de btw-betekenis als niet gespecificeerd.
+
+Het basisenergietarief is `pricePerKwh`; `surchargePerKwh` staat apart als
+attribuut en wordt niet opgeteld. Bij ingeschakelde of onbekende
+`enableEnergyMarketTracking` blijft het actuele energietarief onbekend.
+Het vastgelegde voorbeeld geeft EUR 0,55/kWh als basistarief. Er worden geen
+idle-tarief- of geldig-vanaf-sensoren gemaakt omdat die velden niet zijn
+vastgelegd. Ontbrekende waarden blijven onbekend, nooit automatisch nul.
+
+Optionele fouten maken werkende connectorgegevens niet onbeschikbaar.
+Aanvullende sensoren behouden waar mogelijk hun laatste waarde en tonen
+`resource_status`, `last_successful_update` en `stale`. Een nieuwe of verdwenen
+actieve sessie wist eerdere huidige-sessiewaarden. HTTP 403/404 op optionele
+endpoints leidt tot een uur wachttijd; bij HTTP 429 wordt `Retry-After`
+gerespecteerd. HTTP 401 en niet-vernieuwbare sessies gebruiken de bestaande
+herauthenticatieflow. MSP-accounts hebben mogelijk geen toegang tot deze
+CPO-endpoints.
+
+## API-diagnose en privacy
+
+Debuglogging van `custom_components.eflux_road.api` toont alleen de HTTP-methode,
+het bekende endpointpad zonder querywaarden of dynamische sessie-ID's, de
+HTTP-status, toegestane JSON-hoofdsleutels en het aantal records als `data` een
+lijst is. Onbekende paden en hoofdsleutels worden afgeschermd. Bij HTTP-fouten
+wordt de responsebody niet gelezen voor logging; sleutels en aantallen zijn dan
+onbekend. Wachtwoorden, tokens, headers, kaartnummers en responsewaarden worden
+niet gelogd.
+
+Downloadbare Home Assistant-diagnostiek bevat alleen update-uitkomsten,
+tijdstippen en aantallen. Configuratie, account-, locatie- en controller-ID's,
+kaartgegevens en ruwe responses worden niet opgenomen. De endpoints zijn
+ongedocumenteerd en kunnen wijzigen; onbekende structuren worden niet geraden.
+
+Deel voor onderzoek alleen methode, pad, geschoonde parameters, HTTP-status en
+de noodzakelijke JSON-structuur. Vervang gekoppelde ID's consequent door
+voorbeeldwaarden. Verwijder JWT's, apparaat-tokens, Authorization- en
+Cookie-headers, wachtwoorden, volledige laadpas-/RFID-nummers en
+persoonsgegevens. Deel geen onbewerkte HAR- of cURL-export. Ook bestaande
+Home Assistant-statusattributen kunnen locatiegegevens bevatten.
+
 ---
 
 ## Automatisering: Automatisch starten bij inpluggen Tesla

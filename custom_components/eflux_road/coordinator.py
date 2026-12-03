@@ -7,10 +7,10 @@ import base64
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from datetime import timedelta
 from typing import Any
-from urllib.parse import quote
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -22,9 +22,9 @@ from .const import (
     CONF_CARD_ID, CONF_CONNECTOR_ID, CONF_EVSE_ID, CONF_EVSE_UID, CONF_LOCATION_ID,
     CONF_DEVICE_TOKEN, CONF_SESSION_TOKEN, DOMAIN,
 )
+from .models import SessionData, TariffData, number, timestamp
 
 TERMINAL = {"COMPLETED", "CANCELLED", "FAILED", "REJECTED", "EXPIRED"}
-ACTIVE = ["ACTIVE", "PENDING", "CONGESTED", "IDLING", "RESERVATION"]
 FAILURE = {"CANCELLED", "FAILED", "REJECTED", "EXPIRED"}
 SUCCESS = {"ACTIVE", "STARTED", "COMPLETED"}
 # A start request without any new record at Road after this many seconds
@@ -157,7 +157,10 @@ def jwt_expiry(token: str) -> float:
     try:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
-        return float(json.loads(base64.urlsafe_b64decode(payload)).get("exp", 0))
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        if not isinstance(claims, dict):
+            return 0
+        return number(claims.get("exp"), nonnegative=True) or 0
     except (ValueError, IndexError, TypeError):
         return 0
 
@@ -178,6 +181,17 @@ class EFluxCoordinator(DataUpdateCoordinator):
         self._start_lock = asyncio.Lock()
         self.last_start = "Geen start aangevraagd"
         self._last_resolution = None
+        self.current_session: SessionData | None = None
+        self.last_session: SessionData | None = None
+        self.tariff: TariffData | None = None
+        self.optional_status = {"tariff": "not_loaded", "history": "not_loaded", "details": "no_active_session"}
+        self.optional_updated: dict[str, datetime] = {}
+        self._optional_due = {"tariff": 0.0, "history": 0.0, "details": 0.0}
+        self._optional_limited_until = {"tariff": 0.0, "history": 0.0, "details": 0.0}
+        self._controller_id: str | None = None
+        self._detail_id: str | None = None
+        self.history_records = 0
+        self.history_total = 0
 
     async def ensure_session(self) -> None:
         """Refresh a paired session before it can affect an automation."""
@@ -218,11 +232,9 @@ class EFluxCoordinator(DataUpdateCoordinator):
         try:
             await self.ensure_session()
             active, remote, locations = await asyncio.gather(
-                self.client.request("POST", "/1/active-sessions/mine",
-                                    payload={"limit": 50, "statuses": ACTIVE}),
-                self.client.request("GET", "/1/remote-sessions/msp/mine"),
-                self.client.request("POST", "/1/map/locations",
-                                    payload={"ids": [self.config[CONF_LOCATION_ID]]}, auth=False),
+                self.client.async_get_active_sessions(),
+                self.client.async_get_remote_sessions(),
+                self.client.async_get_charge_points([self.config[CONF_LOCATION_ID]]),
             )
             await self.ensure_session()
             if not all(isinstance(value, list) for value in (active, remote, locations)):
@@ -230,28 +242,40 @@ class EFluxCoordinator(DataUpdateCoordinator):
             if len(active) >= 50:
                 raise EFluxError("Session overview may be incomplete")
             active = unresolved_sessions(active)
+            if not all(isinstance(item, dict) for item in locations):
+                raise EFluxError("Unexpected location record")
             location = next((item for item in locations
                              if item.get("id") == self.config[CONF_LOCATION_ID]), None)
-            evse = next((item for item in (location or {}).get("evses", [])
+            evses = (location or {}).get("evses")
+            if not isinstance(evses, list) or not all(isinstance(item, dict) for item in evses):
+                raise EFluxError("Unexpected charging station format")
+            evse = next((item for item in evses
                          if item.get("uid") == self.config[CONF_EVSE_UID]
                          and item.get("evse_id") == self.config[CONF_EVSE_ID]), None)
             if not evse:
                 raise EFluxError("The configured charging station was not found")
             try:
-                card_data = await self.client.request("GET", "/1/cards/mine")
+                card_data = await self.client.async_get_cards()
                 matched_cards = [item for item in objects(card_data)
                                  if isinstance(item.get("token"), dict)
                                  and self.config[CONF_CARD_ID] in (
                                      item["token"].get("customId"), item["token"].get("visualNumber"),
                                      item["token"].get("cardNumber"))]
                 card_status = status(matched_cards[0]) if len(matched_cards) == 1 else None
+            except EFluxAuthError:
+                raise
             except EFluxError:
                 card_status = None
             if not all(isinstance(item, dict) for item in remote):
                 raise EFluxError("Unexpected remote session record")
-            latest = max(remote, key=lambda item: item.get("createdAt") or "", default={})
+            earliest = datetime.min.replace(tzinfo=timezone.utc)
+            latest = max(
+                remote, key=lambda item: timestamp(item.get("createdAt")) or earliest, default={},
+            )
             selected = [item for item in remote if remote_for_connector(item, self.config)]
-            latest_selected = max(selected, key=lambda item: item.get("createdAt") or "", default={})
+            latest_selected = max(
+                selected, key=lambda item: timestamp(item.get("createdAt")) or earliest, default={},
+            )
             selected_raw_status = status(latest_selected) or "UNKNOWN"
             selected_status = (
                 "COMPLETED" if not active and latest_selected and (
@@ -276,10 +300,8 @@ class EFluxCoordinator(DataUpdateCoordinator):
                     remote, self.entry.data.get("pending_known_ids"), self.config)
                 if candidates and len(candidates) == 1:
                     candidate = candidates[0]
-                    try:
-                        created = datetime.fromisoformat(candidate["createdAt"].replace("Z", "+00:00")).timestamp()
-                    except (KeyError, TypeError, ValueError):
-                        created = 0
+                    created_at = timestamp(candidate.get("createdAt"))
+                    created = created_at.timestamp() if created_at else 0
                     candidate_status = status(candidate)
                     if candidate_status == "ERROR":
                         # With a session its status decides. Without one the
@@ -305,6 +327,7 @@ class EFluxCoordinator(DataUpdateCoordinator):
                     self.logger.warning("E-Flux startverzoek vervallen: geen nieuw record na %s s",
                                         PENDING_TIMEOUT)
                     self._clear_pending()
+            await self._update_optional(location, live)
             return {
                 "connector": status(evse) or "UNKNOWN",
                 "active": len(active),
@@ -329,6 +352,133 @@ class EFluxCoordinator(DataUpdateCoordinator):
         except EFluxError as err:
             raise UpdateFailed(str(err)) from err
 
+    async def _optional_read(
+        self, name: str, update: Callable[[], Awaitable[str]], interval: int,
+    ) -> None:
+        """Contain optional failures without making connector entities unavailable."""
+        if time.monotonic() < max(self._optional_due[name], self._optional_limited_until[name]):
+            return
+        delay = interval
+        try:
+            result = await update()
+            await self.ensure_session()
+        except EFluxAuthError:
+            raise
+        except EFluxRequestError as err:
+            result = f"http_{err.status}"
+            if err.status in (403, 404):
+                delay = max(delay, 3600)
+            if err.status == 429 and err.retry_after is not None:
+                delay = max(delay, err.retry_after)
+            if err.status == 429:
+                self._optional_limited_until[name] = time.monotonic() + delay
+        except EFluxError:
+            result = "invalid_or_unavailable"
+        else:
+            if result in {"ok", "empty"}:
+                self.optional_updated[name] = datetime.now(timezone.utc)
+        if result not in {"ok", "empty"} and result != self.optional_status[name]:
+            self.logger.warning("E-Flux optional %s: %s", name, result)
+        self.optional_status[name] = result
+        self._optional_due[name] = time.monotonic() + delay
+
+    async def _update_optional(self, location: dict, live: dict | None) -> None:
+        async def update_tariff() -> str:
+            controllers = await self.client.async_get_tariff(self.config[CONF_LOCATION_ID])
+            # TODO: Capture an explicit controller-to-EVSE mapping for sites
+            # with multiple EVSEs/controllers. Connector numbers alone repeat.
+            evses = location.get("evses")
+            controller = controllers[0] if len(controllers) == 1 else None
+            controller_id = (controller or {}).get("id")
+            if (not isinstance(evses, list) or len(evses) != 1
+                    or not isinstance(controller_id, str) or not controller_id):
+                self._controller_id = None
+                self.tariff = None
+                self.last_session = None
+                self._optional_due["history"] = 0
+                return "ambiguous_controller" if controllers else "empty"
+            connectors = evses[0].get("connectors")
+            if not isinstance(connectors, list) or not any(
+                isinstance(item, dict) and not isinstance(item.get("id"), bool)
+                and str(item.get("id")) == self.config[CONF_CONNECTOR_ID]
+                for item in connectors
+            ):
+                self._controller_id = None
+                self.tariff = None
+                self.last_session = None
+                self._optional_due["history"] = 0
+                return "unmapped_connector"
+            if controller_id != self._controller_id:
+                self.last_session = None
+                self._optional_due["history"] = 0
+                self.optional_updated.pop("history", None)
+            self._controller_id = controller_id
+            settings = controller.get("costSettings")
+            if settings is None:
+                self.tariff = None
+                return "empty"
+            if not isinstance(settings, list) or not all(isinstance(item, dict) for item in settings):
+                raise EFluxError("Unexpected controller cost settings")
+            matches = [
+                item for item in settings
+                if not isinstance(item.get("connectorId"), bool)
+                and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]
+            ]
+            self.tariff = TariffData.from_api(matches[0]) if len(matches) == 1 else None
+            return "ok" if self.tariff else "unmapped_connector"
+
+        await self._optional_read("tariff", update_tariff, 900)
+
+        async def update_history() -> str:
+            if self._controller_id is None:
+                self.last_session = None
+                return "unmapped_controller"
+            skip = 0
+            for _ in range(5):
+                page = await self.client.async_get_session_history(
+                    self.config[CONF_LOCATION_ID], skip=skip,
+                )
+                self.history_total = page.total
+                self.history_records = skip + len(page.records)
+                for item in page.records:
+                    if (item.get("locationId") == self.config[CONF_LOCATION_ID]
+                            and item.get("evseControllerId") == self._controller_id
+                            and not isinstance(item.get("connectorId"), bool)
+                            and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]
+                            and (timestamp(item.get("endedAt")) is not None or status(item) in TERMINAL)):
+                        self.last_session = SessionData.from_api(item)
+                        return "ok"
+                skip += len(page.records)
+                if skip >= page.total:
+                    self.last_session = None
+                    return "empty"
+            raise EFluxError("No matching session in bounded history")
+
+        async def update_details() -> str:
+            if self._detail_id is None:
+                return "empty"
+            data = await self.client.async_get_session_details(self._detail_id)
+            parsed = SessionData.from_api(data)
+            self.current_session = None if parsed.ended is not None or parsed.status in TERMINAL else parsed
+            return "ok"
+
+        session_id = (live or {}).get("id")
+        session_id = session_id if isinstance(session_id, str) and session_id else None
+        if session_id != self._detail_id:
+            if self._detail_id is not None:
+                self._optional_due["history"] = 0
+            self.current_session = None
+            self._detail_id = session_id
+            self._optional_due["details"] = 0
+            self.optional_updated.pop("details", None)
+        updates = [self._optional_read("history", update_history, 300)]
+        if session_id:
+            updates.append(self._optional_read("details", update_details, 60))
+        else:
+            self.current_session = None
+            self.optional_status["details"] = "no_active_session"
+        await asyncio.gather(*updates)
+
     def _clear_pending(self) -> None:
         """Forget a start request once its outcome is known."""
         self.hass.config_entries.async_update_entry(
@@ -341,7 +491,7 @@ class EFluxCoordinator(DataUpdateCoordinator):
         if not self.entry.data.get("pending_since"):
             return True
         try:
-            remote = await self.client.request("GET", "/1/remote-sessions/msp/mine")
+            remote = await self.client.async_get_remote_sessions()
         except EFluxError:
             return False
         if not isinstance(remote, list):
@@ -361,14 +511,13 @@ class EFluxCoordinator(DataUpdateCoordinator):
         stale_ids = {str(item["id"]) for item in stale}
         for item in stale:
             try:
-                await self.client.request(
-                    "POST", f"/1/remote-sessions/msp/{quote(str(item['id']), safe='')}/stop")
+                await self.client.async_stop_session(str(item["id"]))
             except EFluxRequestError:
                 pass
         self.logger.info("E-Flux: %s verweesd startverzoek afgesloten voor nieuwe start", len(stale))
         for _ in range(4):
             await asyncio.sleep(2.5)
-            refreshed = await self.client.request("GET", "/1/remote-sessions/msp/mine")
+            refreshed = await self.client.async_get_remote_sessions()
             if not isinstance(refreshed, list) or not all(
                     isinstance(item, dict) and item.get("id") for item in refreshed):
                 raise EFluxError("Cannot identify existing start requests")
@@ -388,12 +537,10 @@ class EFluxCoordinator(DataUpdateCoordinator):
             sent = False
             try:
                 cards, active, history, locations = await asyncio.gather(
-                    self.client.request("GET", "/1/cards/mine"),
-                    self.client.request("POST", "/1/active-sessions/mine",
-                                        payload={"limit": 50, "statuses": ACTIVE}),
-                    self.client.request("GET", "/1/remote-sessions/msp/mine"),
-                    self.client.request("POST", "/1/map/locations",
-                                        payload={"ids": [self.config[CONF_LOCATION_ID]]}, auth=False),
+                    self.client.async_get_cards(),
+                    self.client.async_get_active_sessions(),
+                    self.client.async_get_remote_sessions(),
+                    self.client.async_get_charge_points([self.config[CONF_LOCATION_ID]]),
                 )
                 await self.ensure_session()
                 if not all(isinstance(value, list) for value in (active, history, locations)):
@@ -431,13 +578,12 @@ class EFluxCoordinator(DataUpdateCoordinator):
                                       "pending_known_ids": [str(item["id"]) for item in history]},
                 )
                 sent = True
-                await self.client.request("POST", "/1/remote-sessions/msp", payload={
-                    "connectorId": self.config[CONF_CONNECTOR_ID],
-                    "evseUid": self.config[CONF_EVSE_UID],
-                    "locationId": self.config[CONF_LOCATION_ID],
-                    "paymentType": "TOKEN",
-                    "tokenId": card["tokenId"],
-                })
+                await self.client.async_start_session(
+                    connector_id=self.config[CONF_CONNECTOR_ID],
+                    evse_uid=self.config[CONF_EVSE_UID],
+                    location_id=self.config[CONF_LOCATION_ID],
+                    token_id=card["tokenId"],
+                )
                 self.last_start = "Startverzoek geaccepteerd"
             except EFluxRequestError as err:
                 # Only the status code is kept: Road's error text stays private.
@@ -472,7 +618,7 @@ class EFluxCoordinator(DataUpdateCoordinator):
             if self.entry.data.get("pending_since") or self._start_lock.locked():
                 raise HomeAssistantError("A start request is still being processed")
             try:
-                remote = await self.client.request("GET", "/1/remote-sessions/msp/mine")
+                remote = await self.client.async_get_remote_sessions()
                 await self.ensure_session()
                 if not isinstance(remote, list):
                     raise EFluxError("Cannot verify the current remote session")
@@ -481,7 +627,7 @@ class EFluxCoordinator(DataUpdateCoordinator):
                     raise EFluxError("No unique active remote session can be stopped")
                 self.hass.config_entries.async_update_entry(
                     self.entry, data={**self.entry.data, "pending_stop": str(selected["id"])})
-                await self.client.request("POST", f"/1/remote-sessions/msp/{quote(str(selected['id']), safe='')}/stop")
+                await self.client.async_stop_session(str(selected["id"]))
             except EFluxError as err:
                 raise HomeAssistantError("Stopverzoek mislukt of uitkomst onbekend; controleer E-Flux") from err
 
