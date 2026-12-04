@@ -9,7 +9,10 @@
 
 Een community-integratie; geen officiële integratie van E-Flux by Road.
 
-Start en volg je E-Flux (Road.io) laadsessies rechtstreeks vanuit Home Assistant. Ideaal voor het automatisch starten van laadsessies wanneer je je auto (zoals een Tesla) inplugt.
+Start en stop je E-Flux (Road.io) laadsessies, vraag het ontgrendelen van de
+laadkabel aan en volg sessies, backendkosten en ingestelde tarieven vanuit
+Home Assistant. Ook bruikbaar voor automatiseringen die een laadsessie
+starten wanneer je auto wordt aangesloten.
 
 ## Wat het doet
 
@@ -22,15 +25,31 @@ Start en volg je E-Flux (Road.io) laadsessies rechtstreeks vanuit Home Assistant
   - Laatste sessiestatus en oorspronkelijke startstatus van het gekozen laadpunt, plus het tijdstip van de laatste geslaagde E-Flux-update.
   - `sensor.e_flux_laadpaal_laatste_startverzoek`: Statusmelding van de startflow.
   - Energie, begintijd en laadstatus van de huidige sessie, via een gekoppelde remote-sessie of de nieuwste expliciet actieve CPO-sessie op de gekozen connector.
+  - Duur en backendkosten van de huidige sessie; energie, begin, einde, duur, kosten en status van de laatste afgeronde sessie.
+  - Extra leesbare duursensoren in `UU:MM:SS`, naast de bestaande numerieke seconden-sensoren.
+  - Ingesteld basisenergietarief, starttarief en uurtarief, wanneer de backend deze beschikbaar stelt.
   - Gemaskeerde laadpas en passtatus, beschikbaarheid volgens E-Flux en maximaal laadvermogen wanneer bekend.
-- **Bediening**:
-  - Knop: `button.e_flux_laadpaal_start_laadsessie`
-  - Knoppen voor stoppen en status verversen.
-  - Acties: `eflux_road.start_session` en `eflux_road.stop_session` (bij één geconfigureerd laadpunt).
+- **Bediening**: knoppen voor starten, stoppen, status verversen en connector ontgrendelen. Starten, stoppen en ontgrendelen zijn ook als Home Assistant-actie beschikbaar.
 - **Flexibele inlogflow**:
   - Direct inloggen met E-Flux e-mailadres en wachtwoord, wanneer E-Flux voor dat account geen aanvullende verificatie vereist.
   - Of een browser-sessie-export: de JWT én het bijbehorende apparaat-token. Dit is de aanbevolen route wanneer E-Flux extra verificatie, 2FA of Cloudflare bot-checks gebruikt.
   - Home Assistant vernieuwt dit paar automatisch als Road daarom vraagt of de JWT bijna verloopt. Beide waarden roteren samen; wachtwoord, 2FA-code en browsercookie worden niet opgeslagen.
+  - Bij een losse JWT met ingebouwd `deviceToken` herstelt de integratie zelf de gekoppelde vernieuwingscredential, ook voor bestaande configuraties.
+
+### Knoppen en acties
+
+| Knop op het apparaat | Home Assistant-actie | Werking |
+| --- | --- | --- |
+| Start laadsessie | `eflux_road.start_session` | Start met de ingestelde laadpas, na controle van bestaande sessies en verzoeken. |
+| Stop laadsessie | `eflux_road.stop_session` | Stop de uniek gekoppelde actieve remote-sessie. |
+| Ververs status | Geen aparte integratieactie | Vraag een nieuwe coördinatorupdate aan; de normale wachttijden van aanvullende uitlezingen blijven gelden. |
+| Ontgrendel connector | `eflux_road.unlock_connector` | Vraag de gekozen connector om de kabel vrij te geven, zonder automatisch een sessie te stoppen. |
+
+De integratieacties werken wanneer precies één laadpunt is geconfigureerd.
+Gebruik bij meerdere laadpunten de knop van het gewenste apparaat, eventueel
+via de standaardactie `button.press` in een automatisering. Een sessie die
+alleen via CPO-historie zichtbaar is, levert wel meetwaarden maar is niet
+automatisch een remote-sessie die met de stopknop kan worden gestopt.
 
 ---
 
@@ -40,7 +59,7 @@ Start en volg je E-Flux (Road.io) laadsessies rechtstreeks vanuit Home Assistant
 
 1. Open Home Assistant en ga naar **HACS** (of **Marketplace** in HA 2026.11+).
 2. Klik rechtsboven op het menu (drie puntjes) en kies **Aangepaste repositories** (of *Toevoegen via link*).
-3. Vul de repository-URL in: `https://github.com/gielk/ha-eflux-road` en kies als type **Integratie**.
+3. Vul de repository-URL in: `https://github.com/koenraadhaedens/ha-eflux-road` en kies als type **Integratie**.
 4. Zoek en download **E-Flux by Road**.
 5. Herstart Home Assistant.
 
@@ -48,6 +67,19 @@ Start en volg je E-Flux (Road.io) laadsessies rechtstreeks vanuit Home Assistant
 
 1. Kopieer de map `custom_components/eflux_road` naar de map `custom_components` in je Home Assistant configuratiemap (`/config/custom_components/`).
 2. Herstart Home Assistant.
+
+### Een bestaande installatie bijwerken
+
+1. Open HACS en werk **E-Flux by Road** bij. Gebruik zo nodig
+   **Opnieuw downloaden / Redownload** en selecteer de gewenste release.
+2. Herstart Home Assistant om de nieuwe Python-code te laden.
+3. Open het bestaande E-Flux-apparaat. Nieuw toegevoegde knoppen en sensoren
+   verschijnen daar; bestaande laadpas-, laadpunt- en entiteitsinstellingen
+   hoeven niet opnieuw aangemaakt te worden.
+
+De leesbare duursensoren vervangen de numerieke sensoren niet. Voeg de
+sensoren met `(leesbaar)` in de naam zelf toe aan je dashboard als je daar
+`UU:MM:SS` wilt zien. Bestaande kaarten blijven hun huidige entiteiten tonen.
 
 ---
 
@@ -61,6 +93,30 @@ Start en volg je E-Flux (Road.io) laadsessies rechtstreeks vanuit Home Assistant
 4. Selecteer een gevonden laadpas en laadpunt. Als je laadpunt niet gevonden wordt, kun je de gegevens handmatig invoeren. Via **Configureren** kun je deze keuze later aanpassen.
 
 De sessie-energiesensor toont de energie van de lopende sessie en is geen doorlopende meter voor het Energiedashboard. Niet iedere provider geeft actuele sessiewaarden door. De integratie gebruikt niet-gedocumenteerde onderdelen van het gebruikersdashboard; wijzigingen bij Road kunnen de werking beïnvloeden. Een start of stop met onzekere uitkomst blijft geblokkeerd totdat de uitkomst bevestigd kan worden.
+
+### Connector ontgrendelen
+
+Gebruik de knop **Ontgrendel connector**, of de actie
+`eflux_road.unlock_connector` wanneer precies één laadpunt is geconfigureerd.
+Bij meerdere laadpunten kies je de knop bij het juiste apparaat.
+
+De integratie leest het accountcontrolleroverzicht en daarna de gekozen
+controller opnieuw uit. Alleen een unieke koppeling met de ingestelde
+EVSE-ID, connector en beschikbare connectorobject-ID wordt gebruikt.
+De OCPP-connectoridentificatie komt uit `connectorStatus`, niet uit een
+gecached controller-ID of een aangenomen connectornummer.
+Het dashboard gebruikt hetzelfde verzoek:
+`POST /1/evse-controllers/{controller_id}/action` met
+`method: UnlockConnector`, `evseControllerId`, `ocppConnectorId` als tekst
+en, wanneer aanwezig, `ocppEvseId`.
+
+Ontgrendelen mag ook worden aangevraagd bij `CHARGING` of een bezette connector.
+De laadpaal beslist of vrijgeven mogelijk is. De integratie stopt niet
+automatisch de laadsessie en verstuurt nooit automatisch een tweede poging.
+Een lopend of onopgelost start-/stopverzoek blokkeert ontgrendelen, net als
+een gelijktijdig bedieningsverzoek. Een geaccepteerd backendverzoek bewijst
+niet dat de kabel fysiek is vrijgegeven. Controleer bij een fout of time-out
+eerst E-Flux en de laadpaal voordat je opnieuw op de knop drukt.
 
 ### Sessie-export kopiëren
 
@@ -100,6 +156,14 @@ Deze stappen zijn bedoeld voor **Google Chrome op een computer**. Het commando w
 
 Behandel de volledige export als een wachtwoord: deel hem niet via chat, screenshots of GitHub. Zolang Road de gekoppelde sessie accepteert, ververst Home Assistant deze zelf. Log je uit, trekt Road het apparaat-token in, of faalt een vernieuwing, dan vraagt Home Assistant om opnieuw te configureren. Tot die tijd blokkeert de integratie een nieuwe start of stop liever dan met onzekere inloggegevens te handelen.
 
+### Automatische sessievernieuwing
+
+Een JWT heeft een vervaltijd en verandert bij vernieuwing. Dat is normaal:
+Home Assistant vraagt met de gekoppelde apparaatcredential een nieuw paar
+aan zodra Road daarom vraagt of minder dan vijftien minuten geldigheid
+resteren. Het vernieuwde paar wordt samen opgeslagen. Je hoeft dus niet
+voor iedere tokenwissel handmatig een nieuwe JWT te plakken.
+
 Een losse JWT wordt ook ondersteund wanneer Road daarin `deviceToken` heeft
 opgenomen. De integratie herstelt het apparaat-token dan uit die JWT, ook bij
 het laden van oudere configuraties die alleen de JWT bevatten. Dit vervangt
@@ -117,24 +181,46 @@ in het E-Flux-dashboard; een integratie-update kan die niet geldig maken.
 ## Sessies, kosten en tarieven
 
 De bestaande API-verzoeken staan centraal in `custom_components/eflux_road/api.py`.
-Authenticatie, de updatefrequentie van 30 seconden en de bestaande start- en
-stopbeveiligingen blijven ongewijzigd.
+De algemene statusupdate draait iedere 30 seconden. Aanvullende
+sessiegegevens en tarieven hebben eigen uitleesintervallen, zoals hieronder
+beschreven. Uitlezen verstuurt geen start-, stop- of ontgrendelcommando.
 
 Aanvullende sensoren tonen, wanneer de CPO-endpoints deze gegevens teruggeven:
 
 - Duur en backendkosten van de uniek gekoppelde huidige sessie.
+- Twee extra duursensoren met `(leesbaar)` in de naam tonen `UU:MM:SS`,
+  bijvoorbeeld `03:45:02` of `24:03:24`. Het aantal uren loopt door boven
+  24 uur; fracties van seconden worden weggelaten. De bestaande numerieke
+  seconden-sensoren blijven beschikbaar voor grafieken en automatiseringen.
+  Een ontbrekende duur blijft onbekend, niet `00:00:00`.
 - Energie, begintijd, eindtijd, duur, backendkosten en status van de laatste
   gevonden afgeronde sessie voor het gekozen laadpunt en de gekozen connector.
 - Het ingestelde basisenergietarief in API-valuta/kWh, het starttarief in
   API-valuta per sessie en het uurtarief in API-valuta/h.
 
-Alleen de vastgelegde leesverzoeken worden gebruikt: CPO-sessiehistorie,
+### Duur als getal of leesbare tekst
+
+| Sensor | Waardetype | Voorbeeld |
+| --- | --- | --- |
+| Duur huidige sessie | Numeriek, seconden | `13502 s` |
+| Duur huidige sessie (leesbaar) | Tekst, `UU:MM:SS` | `03:45:02` |
+| Duur laatste sessie | Numeriek, seconden | `86604 s` |
+| Duur laatste sessie (leesbaar) | Tekst, `UU:MM:SS` | `24:03:24` |
+
+Gebruik de numerieke sensoren voor grafieken, berekeningen en numerieke
+automatiseringsvoorwaarden. De leesbare sensoren zijn bedoeld voor
+weergave en krijgen dezelfde informatie over de beschikbaarheid en
+actualiteit van hun sessiebron.
+
+### Gegevensbronnen en uitleesintervallen
+
+Voor sessiegegevens en tarieven worden alleen leesverzoeken gebruikt: CPO-sessiehistorie,
 sessiedetails en controllerzoekresultaten met `costSettings`. Het schrijvende
-`cost-settings`-endpoint wordt nooit aangeroepen. Bestaande start- en stopacties
-blijven apart beschikbaar en worden niet door deze uitleesfunctie aangeroepen.
-De CPO-leesverzoeken gebruiken `https://api.e-flux.nl`, zoals het dashboard
-in de HAR-export. Authenticatie, kaartgegevens, het kaartoverzicht en de
-bestaande start- en stopverzoeken blijven `https://api.road.io` gebruiken.
+`cost-settings`-endpoint wordt nooit aangeroepen. Bedieningsacties staan
+los van deze uitleesfunctie en worden alleen op verzoek uitgevoerd.
+De CPO-leesverzoeken gebruiken `https://api.e-flux.nl`. Authenticatie,
+laadpasgegevens, het kaartoverzicht en de bedieningsverzoeken gebruiken
+`https://api.road.io`.
 
 Historie wordt maximaal iedere vijf minuten opgehaald, of iedere minuut
 wanneer er geen gekoppelde MSP-sessie is en de CPO-historie de huidige sessie
@@ -162,6 +248,8 @@ Een herhaald connectornummer alleen bewijst geen koppeling. Als de
 kaartresponse al `evseControllerId` bevat, kan historie ook worden opgehaald
 wanneer het tariefverzoek mislukt.
 
+### Betekenis van kosten en tarieven
+
 Backendkosten gebruiken uitsluitend `totalCost` met de teruggegeven `currency`.
 Dit is een CPO-backendwaarde, niet automatisch de uiteindelijke chauffeursprijs.
 Andere numerieke bedragen zoals `totalPrice`, kostencomponenten,
@@ -174,11 +262,12 @@ vermeldt de btw-betekenis als niet gespecificeerd.
 Het basisenergietarief is `pricePerKwh`; `surchargePerKwh` staat apart als
 attribuut en wordt niet opgeteld. Bij ingeschakelde of onbekende
 `enableEnergyMarketTracking` blijft het actuele energietarief onbekend.
-De nieuwe HAR-export toont na een tariefwijziging EUR 0,57/kWh als basistarief,
-met EUR 0 voor het start- en uurtarief. Dit zijn API-waarden, geen vaste
-standaardwaarden in de integratie. Er worden geen
-idle-tarief- of geldig-vanaf-sensoren gemaakt omdat die velden niet zijn
-vastgelegd. Ontbrekende waarden blijven onbekend, nooit automatisch nul.
+De integratie gebruikt uitsluitend teruggegeven API-waarden, geen vaste
+standaardtarieven. Er zijn geen aparte idle-tarief- of
+geldig-vanaf-sensoren. Ontbrekende waarden blijven onbekend, nooit
+automatisch nul.
+
+### Onbekende of verouderde waarden
 
 Optionele fouten maken werkende connectorgegevens niet onbeschikbaar.
 Aanvullende sensoren behouden waar mogelijk hun laatste waarde en tonen
@@ -199,18 +288,17 @@ energie, duur en kosten. `ACTIVE` is hierbij de sessiestatus, geen bewijs
 van het actuele laadvermogen. `CHARGING` op de connector alleen
 bewijst geen sessie-ID, energie, duur of kosten. `UNKNOWN` bij een startstatus
 kan betekenen dat er geen remote-startrecord is; een sessie die met een
-fysieke laadpas is gestart hoeft zo'n record niet te hebben. De nieuwe
-tarief-HAR bevat geen sessiehistorie- of actieve-sessieresponses.
-Met aanvullende alleen-lezen backendcontroles is bevestigd dat een
-CPO-sessie actief kan zijn terwijl het MSP-overzicht leeg is.
-Controleer bij onbekende waarden
+fysieke laadpas is gestart hoeft zo'n record niet te hebben. Een CPO-sessie
+kan actief zijn terwijl het MSP-overzicht leeg is; daarom wordt voor het
+gekozen laadpunt ook de CPO-historie gebruikt. Controleer bij onbekende waarden
 eerst `resource_status` in de sensorattributen; `http_404` is een mislukte
 uitlezing, niet een bevestiging dat het tarief of de sessie ontbreekt.
 
 ## API-diagnose en privacy
 
 Debuglogging van `custom_components.eflux_road.api` toont alleen de HTTP-methode,
-het bekende endpointpad zonder querywaarden of dynamische sessie-ID's, de
+het bekende endpointpad zonder querywaarden of dynamische sessie-, locatie-
+of controller-ID's, de
 HTTP-status, toegestane JSON-hoofdsleutels en het aantal records als `data` een
 lijst is. Onbekende paden en hoofdsleutels worden afgeschermd. Bij HTTP-fouten
 wordt de responsebody niet gelezen voor logging; sleutels en aantallen zijn dan
@@ -238,3 +326,11 @@ Een automatisering moet de daadwerkelijke aansluiting en de juiste auto betrouwb
 Een oud startverzoek kan bij Road op `ACTIVE` blijven staan terwijl de bijbehorende sessie is afgerond. De integratie herkent dit alleen als de sessie expliciet aan hetzelfde verzoek en gekozen laadpunt is gekoppeld en als afgerond wordt gemeld. Het aantal actieve sessies blijft een controle voor het hele account; een actieve of onduidelijke sessie blokkeert een nieuwe start. De oorspronkelijke en afgeleide status zijn apart zichtbaar.
 
 Road weigert een nieuwe start (HTTP 412) zolang zo'n oud verzoek op `ACTIVE` staat. Dit komt vooral voor na een sessie zonder geladen energie. De integratie sluit het afgeronde verzoek daarom eerst af met een stopverzoek en start daarna. Road beantwoordt dat stopverzoek met een fout, maar zet het verzoek wel op `ERROR`; zonder lopende sessie telt die status als afgerond.
+
+## Made by the community
+
+Made by [koenraadhaedens](https://github.com/koenraadhaedens), one of the many people sharing their work with the Home Assistant community. It is not tested or reviewed by the Home Assistant project.
+
+### Credits
+
+This integration builds on the original [E-Flux by Road integration by gielk](https://github.com/gielk/ha-eflux-road). Many thanks to [gielk](https://github.com/gielk) for creating and sharing the original work.

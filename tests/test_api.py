@@ -26,6 +26,7 @@ def session_token(claims):
 async def main():
     seen = []
     search_case = "ok"
+    unlock_status = 200
     slow_started, finish_slow = asyncio.Event(), asyncio.Event()
     embedded_token = session_token({"deviceToken": "embedded-device"})
     embedded_renewed = session_token({"deviceToken": "embedded-rotated-device"})
@@ -119,6 +120,30 @@ async def main():
             return web.json_response({"data": {
                 "token": "rotated-token", "deviceToken": "rotated-device",
             }})
+        if request.path.startswith("/1/evse-controllers/") and request.path != "/1/evse-controllers/mine":
+            controller_id = "private/controller?id"
+            base_path = "/1/evse-controllers/private%2Fcontroller%3Fid"
+            assert request.headers.get("Authorization") == "Bearer new-token"
+            if request.method == "GET":
+                assert request.raw_path == base_path
+                return web.json_response({"data": {
+                    "id": controller_id, "connectorStatus": {
+                        "1": {"connectorId": 1, "ocppConnectorId": 7, "ocppEvseId": 2},
+                    },
+                }})
+            assert request.method == "POST"
+            assert request.raw_path == base_path + "/action"
+            payload = await request.json()
+            expected = {
+                "method": "UnlockConnector", "evseControllerId": controller_id,
+                "ocppConnectorId": "7",
+            }
+            if "ocppEvseId" in payload:
+                expected["ocppEvseId"] = 2
+            assert payload == expected
+            if unlock_status != 200:
+                return web.json_response({"error": "private-unlock-error"}, status=unlock_status)
+            return web.json_response({"data": {"executionId": "private-execution"}})
         if request.path == "/hint":
             return web.json_response({"data": {}}, headers={"X-Token-Status": "refresh"})
         if request.path == "/slow-old-hint":
@@ -225,6 +250,23 @@ async def main():
                 controllers = await client.async_get_tariff("private-location")
                 assert len(controllers) == 21
                 assert controllers[0]["costSettings"][0]["pricePerKwh"] == 0.55
+                controller = await client.async_get_controller("private/controller?id")
+                assert controller["connectorStatus"]["1"]["ocppConnectorId"] == 7
+                for evse_id in (2, None):
+                    receipt = await client.async_unlock_connector(
+                        controller_id="private/controller?id", ocpp_connector_id="7",
+                        ocpp_evse_id=evse_id,
+                    )
+                    assert receipt["executionId"] == "private-execution"
+                unlock_status = 500
+                try:
+                    await client.async_unlock_connector(
+                        controller_id="private/controller?id", ocpp_connector_id="7", ocpp_evse_id=2,
+                    )
+                except api.EFluxRequestError as err:
+                    assert err.status == 500
+                else:
+                    raise AssertionError("Expected unlock failure")
                 for case in ("403", "404", "429", "503", "malformed", "bad-pagination"):
                     search_case = case
                     try:
@@ -273,6 +315,7 @@ async def main():
                     else:
                         raise AssertionError(f"{account} must require verification")
         assert sum(path == "/1/remote-sessions/msp" for _, path, *_ in seen) == 1
+        assert sum(path.endswith("/action") for _, path, *_ in seen) == 3
         assert any(path == "/1/auth/refresh" for _, path, *_ in seen)
         logs = "\n".join(captured.output)
         for secret in (
@@ -286,6 +329,8 @@ async def main():
         assert "path=/2/locations/cpo/{location_id}/sessions/search/fast" in logs
         assert "path=/2/locations/cpo/{location_id}/evse-controllers/search" in logs
         assert "path=/2/sessions/cpo/mine/{session_id}" in logs
+        assert "path=/1/evse-controllers/{controller_id} status=200" in logs
+        assert "path=/1/evse-controllers/{controller_id}/action status=500" in logs
         assert "path=<unmapped>" in logs
         assert "top_level_keys=['data', '<redacted>']" in logs
         assert "path=/1/active-sessions/mine status=200 top_level_keys=['data'] records=1" in logs

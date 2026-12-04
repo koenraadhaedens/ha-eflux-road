@@ -4,3 +4,6 @@ start_session:
 stop_session:
   name: Stop laadsessie
   description: Stop de uniek herkende actieve E-Flux sessie op de geconfigureerde laadpaal.
+unlock_connector:
+  name: Ontgrendel connector
+  description: Vraag de gekozen connector om de laadkabel vrij te geven. Dit stopt niet automatisch een sessie en kan ook tijdens laden worden aangevraagd; de laadpaal beslist of ontgrendelen mogelijk is.

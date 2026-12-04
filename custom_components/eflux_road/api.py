@@ -24,6 +24,8 @@ _ENDPOINTS = {
     "refresh": "/1/auth/refresh",
     "cards": "/1/cards/mine",
     "controllers": "/1/evse-controllers/mine",
+    "controller": "/1/evse-controllers/{controller_id}",
+    "unlock_connector": "/1/evse-controllers/{controller_id}/action",
     "charge_points": "/1/map/locations",
     "active_sessions": "/1/active-sessions/mine",
     "remote_sessions": "/1/remote-sessions/msp/mine",
@@ -70,6 +72,7 @@ def _safe_path(path: str) -> str:
         pattern = re.escape(template)
         pattern = pattern.replace(r"\{session_id\}", r"[^/]+")
         pattern = pattern.replace(r"\{location_id\}", r"[^/]+")
+        pattern = pattern.replace(r"\{controller_id\}", r"[^/]+")
         if re.fullmatch(pattern, path):
             return template
     return "<unmapped>"
@@ -223,6 +226,33 @@ class EFluxClient:
         """Read controllers used by the existing discovery flow."""
         return await self.request(
             "POST", _ENDPOINTS["controllers"], payload={"limit": 100},
+        )
+
+    async def async_get_controller(self, controller_id: str) -> dict[str, Any]:
+        """Read fresh connector-to-OCPP identifiers before an unlock."""
+        data = await self.request(
+            "GET", _ENDPOINTS["controller"].format(controller_id=quote(controller_id, safe="")),
+        )
+        if not isinstance(data, dict) or data.get("id") != controller_id:
+            raise EFluxError("Unexpected controller details")
+        return data
+
+    async def async_unlock_connector(
+        self, *, controller_id: str, ocpp_connector_id: str, ocpp_evse_id: int | None,
+    ) -> Any:
+        """Request one unlock; acceptance does not confirm physical release."""
+        payload: dict[str, Any] = {
+            "method": "UnlockConnector",
+            "evseControllerId": controller_id,
+            "ocppConnectorId": ocpp_connector_id,
+        }
+        if ocpp_evse_id is not None:
+            payload["ocppEvseId"] = ocpp_evse_id
+        return await self.request(
+            "POST", _ENDPOINTS["unlock_connector"].format(
+                controller_id=quote(controller_id, safe=""),
+            ),
+            payload=payload,
         )
 
     async def async_get_charge_points(self, location_ids: list[str]) -> Any:

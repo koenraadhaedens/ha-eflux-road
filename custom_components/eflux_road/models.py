@@ -47,6 +47,15 @@ class SessionData:
     status: str | None
     attributes: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def formatted_duration(self) -> str | None:
+        """Format completed seconds without wrapping durations at 24 hours."""
+        if self.duration is None:
+            return None
+        hours, remainder = divmod(int(self.duration), 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
     @classmethod
     def from_api(cls, data: dict[str, Any]) -> "SessionData":
         attributes: dict[str, Any] = {"cost_source": "totalCost", "vat_included": "not_specified"}

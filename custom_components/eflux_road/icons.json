@@ -5,6 +5,9 @@
     },
     "stop_session": {
       "service": "mdi:stop-circle-outline"
+    },
+    "unlock_connector": {
+      "service": "mdi:lock-open-outline"
     }
   }
 }

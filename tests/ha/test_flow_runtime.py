@@ -128,8 +128,11 @@ async def test_entry_loads_entities_and_data_updates_do_not_reload(hass):
         states = {state.entity_id: state for state in hass.states.async_all()}
         assert any(s.entity_id.startswith("binary_sensor.") and s.state == "on" for s in states.values())
         assert any(s.entity_id.startswith("sensor.") and s.state == "11" for s in states.values())
-        assert len([key for key in states if key.startswith("button.")]) == 3
+        assert len([key for key in states if key.startswith("button.")]) == 4
         coordinator = hass.data[DOMAIN][entry.entry_id]
+        coordinator.unlock_connector_once = AsyncMock()
+        await hass.services.async_call(DOMAIN, "unlock_connector", blocking=True)
+        coordinator.unlock_connector_once.assert_awaited_once()
         hass.config_entries.async_update_entry(entry, data={**entry.data, "pending_since": 1})
         await hass.async_block_till_done()
         assert hass.data[DOMAIN][entry.entry_id] is coordinator

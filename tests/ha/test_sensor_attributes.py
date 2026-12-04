@@ -26,7 +26,10 @@ async def test_cancelled_reason_is_present_when_unknown_and_when_reported(hass, 
         ("start_tariff", 0, "EUR"),
         ("time_tariff", 0, "EUR/h"),
         ("last_session_cost", 6.765, "EUR"),
+        ("current_session_duration", 3600, "s"),
+        ("current_session_duration_formatted", "01:00:00", None),
         ("last_session_duration", 3600, "s"),
+        ("last_session_duration_formatted", "01:00:00", None),
     ],
 )
 async def test_resource_units_and_values_are_not_combined(hass, key, value, unit):
@@ -35,13 +38,13 @@ async def test_resource_units_and_values_are_not_combined(hass, key, value, unit
         "durationSeconds": 3600, "startedAt": "2026-12-01T10:00:00Z",
     })
     coordinator = SimpleNamespace(
-        data={}, last_session=session, current_session=None,
+        data={}, last_session=session, current_session=session,
         tariff=TariffData.from_api({
             "currency": "EUR", "enableEnergyMarketTracking": False,
             "pricePerKwh": 0.55, "pricePerSession": 0, "pricePerHour": 0,
             "surchargePerKwh": 0.1,
         }),
-        optional_status={"history": "ok", "tariff": "ok", "details": "no_active_session"},
+        optional_status={"history": "ok", "tariff": "ok", "details": "ok"},
         optional_updated={}, history_records=1, history_total=1,
     )
     entry = SimpleNamespace(

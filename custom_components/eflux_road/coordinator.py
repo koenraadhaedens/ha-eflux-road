@@ -115,6 +115,33 @@ def remote_for_connector(item: dict, config: dict) -> bool:
             and (not item.get("locationId") or item["locationId"] == config[CONF_LOCATION_ID]))
 
 
+def controller_for_connector(controller: dict, config: dict) -> bool:
+    """Require one explicit connector link, not a repeated connector number."""
+    items = controller.get("connectors")
+    return isinstance(items, list) and sum(
+        1 for item in items
+        if isinstance(item, dict)
+        and not isinstance(item.get("connectorId"), bool)
+        and str(item.get("connectorId")) == config[CONF_CONNECTOR_ID]
+        and item.get("evseId") == config[CONF_EVSE_ID]
+        and item.get("_id") in (None, config[CONF_EVSE_UID])
+    ) == 1
+
+
+def selected_controller(controllers: Any, config: dict) -> dict | None:
+    """Identify a controller only from a complete, unambiguous account overview."""
+    if (not isinstance(controllers, list) or len(controllers) >= 100
+            or not all(isinstance(item, dict) for item in controllers)):
+        raise EFluxError("Cannot verify complete account controller mapping")
+    matches = [
+        item for item in controllers
+        if isinstance(item.get("id"), str) and item["id"]
+        and isinstance(item.get("locationId"), str) and item["locationId"]
+        and controller_for_connector(item, config)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def remote_has_completed_session(item: dict, config: dict) -> bool:
     """Recognise a stale ACTIVE request only with its own completed transaction.
 
@@ -414,17 +441,6 @@ class EFluxCoordinator(DataUpdateCoordinator):
         if mapped_id:
             set_controller(mapped_id)
 
-        def connector_matches(controller: dict) -> bool:
-            items = controller.get("connectors")
-            return isinstance(items, list) and sum(
-                1 for item in items
-                if isinstance(item, dict)
-                and not isinstance(item.get("connectorId"), bool)
-                and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]
-                and item.get("evseId") == self.config[CONF_EVSE_ID]
-                and item.get("_id") in (None, self.config[CONF_EVSE_UID])
-            ) == 1
-
         async def update_tariff() -> str:
             try:
                 controllers = await self.client.async_get_tariff(self._cpo_location_id)
@@ -433,19 +449,11 @@ class EFluxCoordinator(DataUpdateCoordinator):
                     raise
                 # The public map returns Road Hub IDs, not CPO resource IDs.
                 # Resolve only through the account controller's own connector.
-                discovered = await self.client.async_get_controllers()
-                if (not isinstance(discovered, list) or len(discovered) >= 100
-                        or not all(isinstance(item, dict) for item in discovered)):
-                    raise EFluxError("Cannot verify complete account controller mapping") from err
-                candidates = [
-                    item for item in discovered
-                    if isinstance(item.get("id"), str) and item["id"]
-                    and isinstance(item.get("locationId"), str) and item["locationId"]
-                    and connector_matches(item)
-                ]
-                if len(candidates) != 1:
+                candidate = selected_controller(
+                    await self.client.async_get_controllers(), self.config,
+                )
+                if candidate is None:
                     raise
-                candidate = candidates[0]
                 set_controller(candidate["id"])
                 if candidate["locationId"] == self._cpo_location_id:
                     raise
@@ -459,7 +467,7 @@ class EFluxCoordinator(DataUpdateCoordinator):
                 item for item in controllers
                 if item.get("locationId") in (None, self._cpo_location_id)
                 and (
-                    connector_matches(item)
+                    controller_for_connector(item, self.config)
                     and (self._cpo_location_id == self.config[CONF_LOCATION_ID]
                          or item.get("id") == self._controller_id)
                 ) or (
@@ -721,6 +729,60 @@ class EFluxCoordinator(DataUpdateCoordinator):
                 await self.client.async_stop_session(str(selected["id"]))
             except EFluxError as err:
                 raise HomeAssistantError("Stopverzoek mislukt of uitkomst onbekend; controleer E-Flux") from err
+
+    async def unlock_connector_once(self) -> None:
+        """Unlock only the freshly mapped connector, without retries or a stop."""
+        if self._lock.locked() or self._start_lock.locked():
+            raise HomeAssistantError("Er wordt al een laadpaalverzoek verwerkt")
+        async with self._lock:
+            if self.entry.data.get("pending_since") or self.entry.data.get("pending_stop"):
+                raise HomeAssistantError("Los eerst het eerdere start- of stopverzoek op")
+            sent = False
+            try:
+                await self.ensure_session()
+                controller = selected_controller(
+                    await self.client.async_get_controllers(), self.config,
+                )
+                if controller is None:
+                    raise EFluxError("Selected connector has no unique account controller")
+                details = await self.client.async_get_controller(controller["id"])
+                if (details.get("locationId") != controller["locationId"]
+                        or not controller_for_connector(details, self.config)):
+                    raise EFluxError("Controller connector mapping changed")
+                states = details.get("connectorStatus")
+                if not isinstance(states, dict) or not all(
+                    isinstance(item, dict) for item in states.values()
+                ):
+                    raise EFluxError("Unexpected controller connector status")
+                matches = [
+                    item for item in states.values()
+                    if not isinstance(item.get("connectorId"), bool)
+                    and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]
+                ]
+                if len(matches) != 1:
+                    raise EFluxError("No unique OCPP connector mapping")
+                connector_id = matches[0].get("ocppConnectorId")
+                if (isinstance(connector_id, bool) or not isinstance(connector_id, (int, str))
+                        or not str(connector_id).isascii() or not str(connector_id).isdigit()
+                        or int(connector_id) <= 0):
+                    raise EFluxError("Invalid OCPP connector identifier")
+                evse_id = matches[0].get("ocppEvseId")
+                if evse_id is not None and (
+                    isinstance(evse_id, bool) or not isinstance(evse_id, int) or evse_id < 0
+                ):
+                    raise EFluxError("Invalid OCPP EVSE identifier")
+                await self.ensure_session()
+                sent = True
+                await self.client.async_unlock_connector(
+                    controller_id=controller["id"], ocpp_connector_id=str(connector_id),
+                    ocpp_evse_id=evse_id,
+                )
+            except EFluxError as err:
+                if sent:
+                    raise HomeAssistantError(
+                        "Ontgrendeling mislukt of uitkomst onbekend; controleer E-Flux voor je opnieuw probeert",
+                    ) from err
+                raise HomeAssistantError(f"Ontgrendelverzoek niet verstuurd: {err}") from err
 
     async def start_until_confirmed(self) -> None:
         """Retry only after Road confirms the previous attempt is terminal."""

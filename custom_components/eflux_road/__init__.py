@@ -37,6 +37,16 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         await coordinator.async_request_refresh()
 
     hass.services.async_register(DOMAIN, "stop_session", async_handle_stop_session)
+
+    async def async_handle_unlock_connector(call: ServiceCall) -> None:
+        coordinators = hass.data.get(DOMAIN, {})
+        if len(coordinators) != 1:
+            raise HomeAssistantError("Kies de ontgrendelknop van de gewenste E-Flux laadpaal")
+        coordinator = next(iter(coordinators.values()))
+        await coordinator.unlock_connector_once()
+        await coordinator.async_request_refresh()
+
+    hass.services.async_register(DOMAIN, "unlock_connector", async_handle_unlock_connector)
     return True
 
 

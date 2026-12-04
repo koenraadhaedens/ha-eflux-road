@@ -1,4 +1,4 @@
-"""E-Flux session start button."""
+"""E-Flux charging station controls."""
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
@@ -13,7 +13,7 @@ from .const import CONF_EVSE_ID, DOMAIN
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([EFluxStartButton(coordinator, entry), EFluxStopButton(coordinator, entry),
-                        EFluxRefreshButton(coordinator, entry)])
+                        EFluxRefreshButton(coordinator, entry), EFluxUnlockButton(coordinator, entry)])
 
 
 class EFluxStartButton(CoordinatorEntity, ButtonEntity):
@@ -59,4 +59,19 @@ class EFluxRefreshButton(EFluxStartButton):
         self._attr_unique_id = f"{entry.entry_id}_refresh"
 
     async def async_press(self) -> None:
+        await self.coordinator.async_request_refresh()
+
+
+class EFluxUnlockButton(EFluxStartButton):
+    """Request cable release without automatically stopping a session."""
+
+    _attr_name = "Ontgrendel connector"
+    _attr_icon = "mdi:lock-open-outline"
+
+    def __init__(self, coordinator, entry):
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_unlock_connector"
+
+    async def async_press(self) -> None:
+        await self.coordinator.unlock_connector_once()
         await self.coordinator.async_request_refresh()

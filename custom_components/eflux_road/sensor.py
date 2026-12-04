@@ -48,6 +48,10 @@ RESOURCE_SENSORS = (
         native_unit_of_measurement=UnitOfTime.SECONDS, suggested_display_precision=0,
     ),
     EFluxResourceSensorDescription(
+        key="current_session_duration_formatted", translation_key="current_session_duration_formatted",
+        resource="current_session", value_key="formatted_duration", icon="mdi:timer-outline",
+    ),
+    EFluxResourceSensorDescription(
         key="current_session_cost", translation_key="current_session_cost",
         resource="current_session", value_key="cost", device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
@@ -69,6 +73,10 @@ RESOURCE_SENSORS = (
         key="last_session_duration", translation_key="last_session_duration",
         resource="last_session", value_key="duration", device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.SECONDS, suggested_display_precision=0,
+    ),
+    EFluxResourceSensorDescription(
+        key="last_session_duration_formatted", translation_key="last_session_duration_formatted",
+        resource="last_session", value_key="formatted_duration", icon="mdi:timer-outline",
     ),
     EFluxResourceSensorDescription(
         key="last_session_cost", translation_key="last_session_cost",

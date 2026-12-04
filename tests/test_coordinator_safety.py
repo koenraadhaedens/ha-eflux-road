@@ -76,6 +76,9 @@ class Road(c.EFluxClient):
         self.evse_controller_id = None
         self.cpo_location_id = "location"
         self.discovery_controllers = []
+        self.controller_details = {}
+        self.unlocks = []
+        self.unlock_error = None
 
     async def request(self, method, path, **kwargs):
         if path.startswith("/2/"):
@@ -100,6 +103,13 @@ class Road(c.EFluxClient):
             return [{"status": "ACTIVE", "tokenId": "token", "token": {"id": "token", "visualNumber": "card"}}]
         if path == "/1/evse-controllers/mine":
             return self.discovery_controllers
+        if path.startswith("/1/evse-controllers/") and path.endswith("/action"):
+            self.unlocks.append((path, kwargs["payload"]))
+            if self.unlock_error is not None:
+                raise self.unlock_error
+            return {"executionId": "execution"}
+        if method == "GET" and path.startswith("/1/evse-controllers/"):
+            return self.controller_details
         if path == "/1/active-sessions/mine":
             return self.active
         if path == "/1/remote-sessions/msp/mine":
@@ -141,6 +151,113 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
     async def start_with_500(self):
         with self.assertRaises(c.HomeAssistantError):
             await self.coordinator.start_once()
+
+    def unlock_controller(self):
+        controller = {
+            "id": "controller", "locationId": "cpo-location",
+            "connectors": [{"_id": "uid", "connectorId": 1, "evseId": "station"}],
+        }
+        self.road.discovery_controllers = [controller]
+        self.road.controller_details = {
+            **controller, "connectorStatus": {"1": {
+                "status": "Charging", "connectorId": 1, "ocppConnectorId": 7, "ocppEvseId": 2,
+            }},
+        }
+        self.coordinator._controller_id = "cached-wrong-controller"
+
+    async def test_unlock_uses_fresh_ocpp_ids_even_while_charging_without_stopping(self):
+        self.unlock_controller()
+        self.road.active = [{"status": "ACTIVE"}]
+        await self.coordinator.unlock_connector_once()
+        self.assertEqual(self.road.unlocks, [("/1/evse-controllers/controller/action", {
+            "method": "UnlockConnector", "evseControllerId": "controller",
+            "ocppConnectorId": "7", "ocppEvseId": 2,
+        })])
+        self.assertEqual(self.road.starts, 0)
+        self.assertEqual(self.road.stops, [])
+
+    async def test_unlock_without_ocpp_evse_id_does_not_invent_one(self):
+        self.unlock_controller()
+        del self.road.controller_details["connectorStatus"]["1"]["ocppEvseId"]
+        await self.coordinator.unlock_connector_once()
+        self.assertNotIn("ocppEvseId", self.road.unlocks[0][1])
+
+    async def test_unlock_rejects_ambiguous_controller_and_changed_connector(self):
+        self.unlock_controller()
+        self.road.discovery_controllers *= 2
+        with self.assertRaises(c.HomeAssistantError):
+            await self.coordinator.unlock_connector_once()
+        self.unlock_controller()
+        self.road.controller_details["connectors"] = [
+            {"_id": "other", "connectorId": 1, "evseId": "station"},
+        ]
+        with self.assertRaises(c.HomeAssistantError):
+            await self.coordinator.unlock_connector_once()
+        self.assertEqual(self.road.unlocks, [])
+
+    async def test_unlock_rejects_missing_ambiguous_and_invalid_ocpp_identifiers(self):
+        for state in (
+            {}, {"ocppConnectorId": 0}, {"ocppConnectorId": True},
+            {"ocppConnectorId": "invalid"}, {"ocppConnectorId": 7, "ocppEvseId": -1},
+            {"ocppConnectorId": 7, "ocppEvseId": False},
+        ):
+            with self.subTest(state=state):
+                self.unlock_controller()
+                self.road.controller_details["connectorStatus"] = {"1": {"connectorId": 1, **state}}
+                with self.assertRaises(c.HomeAssistantError):
+                    await self.coordinator.unlock_connector_once()
+        self.unlock_controller()
+        self.road.controller_details["connectorStatus"]["duplicate"] = {
+            "connectorId": 1, "ocppConnectorId": 8,
+        }
+        with self.assertRaises(c.HomeAssistantError):
+            await self.coordinator.unlock_connector_once()
+        self.assertEqual(self.road.unlocks, [])
+
+    async def test_unlock_blocks_pending_start_or_stop_and_busy_controls(self):
+        self.unlock_controller()
+        for key in ("pending_since", "pending_stop"):
+            self.entry.data[key] = "pending"
+            with self.assertRaises(c.HomeAssistantError):
+                await self.coordinator.unlock_connector_once()
+            del self.entry.data[key]
+        for lock in (self.coordinator._lock, self.coordinator._start_lock):
+            async with lock:
+                with self.assertRaises(c.HomeAssistantError):
+                    await self.coordinator.unlock_connector_once()
+        self.assertEqual(self.road.unlocks, [])
+
+    async def test_unlock_failure_is_not_retried(self):
+        for error in (c.EFluxRequestError(500), c.EFluxError("E-Flux request failed")):
+            with self.subTest(error=str(error)):
+                self.unlock_controller()
+                self.road.unlocks.clear()
+                self.road.unlock_error = error
+                with self.assertRaisesRegex(c.HomeAssistantError, "uitkomst onbekend"):
+                    await self.coordinator.unlock_connector_once()
+                self.assertEqual(len(self.road.unlocks), 1)
+
+    async def test_concurrent_unlock_presses_send_only_one_command(self):
+        self.unlock_controller()
+        entered, finish = asyncio.Event(), asyncio.Event()
+        original = self.road.request
+
+        async def request(method, path, **kwargs):
+            if path.endswith("/action"):
+                entered.set()
+                await finish.wait()
+            return await original(method, path, **kwargs)
+
+        self.road.request = request
+        first = asyncio.create_task(self.coordinator.unlock_connector_once())
+        await entered.wait()
+        try:
+            with self.assertRaises(c.HomeAssistantError):
+                await self.coordinator.unlock_connector_once()
+        finally:
+            finish.set()
+            await first
+        self.assertEqual(len(self.road.unlocks), 1)
 
     async def test_completed_records_do_not_count_as_active(self):
         data = await self.coordinator._async_update_data()
@@ -481,6 +598,22 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
+    def test_formatted_duration_keeps_seconds_and_does_not_wrap_at_one_day(self):
+        for duration, expected in (
+            (0, "00:00:00"), (13502, "03:45:02"), (86604, "24:03:24"),
+            (360000, "100:00:00"), (13502.9, "03:45:02"),
+        ):
+            with self.subTest(duration=duration):
+                session = c.SessionData.from_api({"durationSeconds": duration})
+                self.assertEqual(session.formatted_duration, expected)
+                self.assertEqual(session.duration, duration)
+
+    def test_unknown_formatted_duration_is_not_reported_as_zero(self):
+        for duration in (None, -1, "NaN"):
+            with self.subTest(duration=duration):
+                session = c.SessionData.from_api({"durationSeconds": duration})
+                self.assertIsNone(session.formatted_duration)
+
     async def asyncSetUp(self):
         self.entry, self.road = Entry(), Road()
         self.hass = types.SimpleNamespace(config_entries=Entries(), data={})
