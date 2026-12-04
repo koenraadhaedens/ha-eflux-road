@@ -22,6 +22,7 @@ async def test_cancelled_reason_is_present_when_unknown_and_when_reported(hass, 
 @pytest.mark.parametrize(
     ("key", "value", "unit"),
     [
+        ("current_session_card", "\u2022" * 4 + "1234", None),
         ("current_energy_tariff", 0.55, "EUR/kWh"),
         ("start_tariff", 0, "EUR"),
         ("time_tariff", 0, "EUR/h"),
@@ -36,6 +37,7 @@ async def test_resource_units_and_values_are_not_combined(hass, key, value, unit
     session = SessionData.from_api({
         "kwh": 12.3, "currency": "EUR", "totalCost": 6.765, "totalPrice": 9,
         "durationSeconds": 3600, "startedAt": "2026-12-01T10:00:00Z",
+        "rawRecord": {"tokenVisualNumber": "EMPLOYER-CARD-1234"},
     })
     coordinator = SimpleNamespace(
         data={}, last_session=session, current_session=session,

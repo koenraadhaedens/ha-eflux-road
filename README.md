@@ -29,6 +29,7 @@ starten wanneer je auto wordt aangesloten.
   - Extra leesbare duursensoren in `UU:MM:SS`, naast de bestaande numerieke seconden-sensoren.
   - Ingesteld basisenergietarief, starttarief en uurtarief, wanneer de backend deze beschikbaar stelt.
   - Gemaskeerde laadpas en passtatus, beschikbaarheid volgens E-Flux en maximaal laadvermogen wanneer bekend.
+  - **Laadpas huidige sessie**: de werkelijk gebruikte pas volgens de sessiegegevens, gemaskeerd tot de laatste vier tekens.
 - **Bediening**: knoppen voor starten, stoppen, status verversen en connector ontgrendelen. Starten, stoppen en ontgrendelen zijn ook als Home Assistant-actie beschikbaar.
 - **Flexibele inlogflow**:
   - Direct inloggen met E-Flux e-mailadres en wachtwoord, wanneer E-Flux voor dat account geen aanvullende verificatie vereist.
@@ -93,6 +94,21 @@ sensoren met `(leesbaar)` in de naam zelf toe aan je dashboard als je daar
 4. Selecteer een gevonden laadpas en laadpunt. Als je laadpunt niet gevonden wordt, kun je de gegevens handmatig invoeren. Via **Configureren** kun je deze keuze later aanpassen.
 
 De sessie-energiesensor toont de energie van de lopende sessie en is geen doorlopende meter voor het Energiedashboard. Niet iedere provider geeft actuele sessiewaarden door. De integratie gebruikt niet-gedocumenteerde onderdelen van het gebruikersdashboard; wijzigingen bij Road kunnen de werking beïnvloeden. Een start of stop met onzekere uitkomst blijft geblokkeerd totdat de uitkomst bevestigd kan worden.
+
+### Ingestelde laadpas en gebruikte laadpas
+
+**Geselecteerde laadpas** is de pas die de knop **Start laadsessie** gebruikt.
+Je hoeft die pas bij een geslaagd startverzoek niet ook fysiek aan te bieden.
+Dit verandert niet automatisch wanneer je met een andere pas laadt.
+
+**Laadpas huidige sessie** toont de pas die E-Flux bij de lopende sessie
+registreert, afkomstig uit `rawRecord.tokenVisualNumber`. Zo kun je ook
+een met een werkgeverspas gestarte sessie onderscheiden, wanneer E-Flux
+de pasinformatie doorgeeft. Alleen de laatste vier tekens worden getoond;
+het volledige pasnummer wordt niet als sensorwaarde of attribuut opgeslagen.
+Ontbreekt de informatie of is er geen huidige sessie, dan blijft deze
+sensor onbekend. De ingestelde startpas wordt nooit als vervanging gebruikt.
+De geregistreerde pas bewijst op zichzelf niet wie uiteindelijk de factuur betaalt.
 
 ### Connector ontgrendelen
 

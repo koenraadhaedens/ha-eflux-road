@@ -36,7 +36,7 @@ def currency(value: Any) -> str | None:
 
 @dataclass(frozen=True)
 class SessionData:
-    """Allowlisted session values; identifiers stay outside entity attributes."""
+    """Allowlisted session values; raw identifiers are never retained."""
 
     energy: float | None
     started: datetime | None
@@ -46,6 +46,7 @@ class SessionData:
     currency: str | None
     status: str | None
     attributes: dict[str, Any] = field(default_factory=dict)
+    card: str | None = None
 
     @property
     def formatted_duration(self) -> str | None:
@@ -87,6 +88,10 @@ class SessionData:
             "COMPLETED", "CANCELLED", "FAILED", "REJECTED", "EXPIRED", "ERROR",
         }:
             state = "UNKNOWN"
+        raw_record = data.get("rawRecord")
+        visual_number = raw_record.get("tokenVisualNumber") if isinstance(raw_record, dict) else None
+        visual_number = visual_number.strip() if isinstance(visual_number, str) else ""
+        card = "\u2022" * 4 + visual_number[-4:] if len(visual_number) > 4 else None
         return cls(
             energy=number(data.get("kwh"), nonnegative=True),
             started=timestamp(data.get("startedAt")),
@@ -96,6 +101,7 @@ class SessionData:
             currency=currency(data.get("currency")),
             status=state,
             attributes=attributes,
+            card=card,
         )
 
 

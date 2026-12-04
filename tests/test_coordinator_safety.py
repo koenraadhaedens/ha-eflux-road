@@ -598,6 +598,22 @@ class SafetyTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
+    def test_session_card_uses_only_masked_visual_number_from_session(self):
+        session = c.SessionData.from_api({
+            "rawRecord": {"tokenVisualNumber": " EMPLOYER-CARD-1234 ", "private": "private-value"},
+        })
+        self.assertEqual(session.card, "\u2022" * 4 + "1234")
+        self.assertNotIn("EMPLOYER-CARD", repr(session))
+        self.assertNotIn("private-value", repr(session))
+
+    def test_missing_or_invalid_session_card_does_not_expose_a_full_identifier(self):
+        for raw_record in (
+            None, [], {}, {"tokenVisualNumber": None}, {"tokenVisualNumber": 123456},
+            {"tokenVisualNumber": ""}, {"tokenVisualNumber": "1234"},
+        ):
+            with self.subTest(raw_record=raw_record):
+                self.assertIsNone(c.SessionData.from_api({"rawRecord": raw_record}).card)
+
     def test_formatted_duration_keeps_seconds_and_does_not_wrap_at_one_day(self):
         for duration, expected in (
             (0, "00:00:00"), (13502, "03:45:02"), (86604, "24:03:24"),
@@ -836,6 +852,7 @@ class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
             "id": "cpo-live", "status": "ACTIVE", "kwh": 2.5,
             "startedAt": "2026-12-04T10:00:00Z", "durationSeconds": 600,
             "totalCost": 1.375, "currency": "EUR",
+            "rawRecord": {"tokenVisualNumber": "EMPLOYER-CARD-1234"},
         }
 
     async def test_cpo_current_session_is_loaded_without_an_msp_remote_start(self):
@@ -849,9 +866,20 @@ class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["remote_connector_raw"], "UNKNOWN")
         self.assertEqual(self.coordinator.current_session.cost, 1.375)
         self.assertEqual(self.coordinator.current_session.duration, 600)
+        self.assertEqual(self.coordinator.current_session.card, "\u2022" * 4 + "1234")
         self.assertEqual(self.coordinator.last_session.energy, 12.3)
         self.assertEqual(self.road.starts, 0)
         self.assertEqual(self.road.stops, [])
+
+    async def test_current_card_is_cleared_when_new_details_no_longer_identify_it(self):
+        self.cpo_active_session()
+        await self.coordinator._async_update_data()
+        self.assertIsNotNone(self.coordinator.current_session.card)
+        del self.road.details["rawRecord"]
+        self.coordinator._optional_due["details"] = 0
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session.card)
+        self.assertEqual(self.entry.data["card_identifier"], "card")
 
     async def test_cpo_session_change_and_disappearance_never_reuse_previous_cost(self):
         self.cpo_active_session()

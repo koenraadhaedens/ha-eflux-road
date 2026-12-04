@@ -1,6 +1,7 @@
 {
   "entity": {
     "sensor": {
+      "current_session_card": {"name": "Laadpas huidige sessie"},
       "current_session_duration": {"name": "Duur huidige sessie"},
       "current_session_duration_formatted": {"name": "Duur huidige sessie (leesbaar)"},
       "current_session_cost": {"name": "Backendkosten huidige sessie"},

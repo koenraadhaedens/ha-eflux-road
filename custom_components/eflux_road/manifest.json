@@ -6,5 +6,5 @@
   "documentation": "https://github.com/koenraadhaedens/ha-eflux-road",
   "issue_tracker": "https://github.com/koenraadhaedens/ha-eflux-road/issues",
   "iot_class": "cloud_polling",
-  "version": "0.1.4"
+  "version": "0.1.5"
 }

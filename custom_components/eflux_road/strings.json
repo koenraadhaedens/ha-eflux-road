@@ -1,6 +1,7 @@
 {
   "entity": {
     "sensor": {
+      "current_session_card": {"name": "Current session charge card"},
       "current_session_duration": {"name": "Current session duration"},
       "current_session_duration_formatted": {"name": "Current session duration (formatted)"},
       "current_session_cost": {"name": "Current session backend cost"},

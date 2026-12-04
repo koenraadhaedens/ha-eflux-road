@@ -43,6 +43,10 @@ class EFluxResourceSensorDescription(SensorEntityDescription):
 
 RESOURCE_SENSORS = (
     EFluxResourceSensorDescription(
+        key="current_session_card", translation_key="current_session_card",
+        resource="current_session", value_key="card", icon="mdi:credit-card-outline",
+    ),
+    EFluxResourceSensorDescription(
         key="current_session_duration", translation_key="current_session_duration",
         resource="current_session", value_key="duration", device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.SECONDS, suggested_display_precision=0,
