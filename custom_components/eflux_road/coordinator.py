@@ -383,36 +383,59 @@ class EFluxCoordinator(DataUpdateCoordinator):
         self._optional_due[name] = time.monotonic() + delay
 
     async def _update_optional(self, location: dict, live: dict | None) -> None:
-        async def update_tariff() -> str:
-            controllers = await self.client.async_get_tariff(self.config[CONF_LOCATION_ID])
-            # TODO: Capture an explicit controller-to-EVSE mapping for sites
-            # with multiple EVSEs/controllers. Connector numbers alone repeat.
-            evses = location.get("evses")
-            controller = controllers[0] if len(controllers) == 1 else None
-            controller_id = (controller or {}).get("id")
-            if (not isinstance(evses, list) or len(evses) != 1
-                    or not isinstance(controller_id, str) or not controller_id):
-                self._controller_id = None
-                self.tariff = None
-                self.last_session = None
-                self._optional_due["history"] = 0
-                return "ambiguous_controller" if controllers else "empty"
-            connectors = evses[0].get("connectors")
-            if not isinstance(connectors, list) or not any(
-                isinstance(item, dict) and not isinstance(item.get("id"), bool)
-                and str(item.get("id")) == self.config[CONF_CONNECTOR_ID]
-                for item in connectors
-            ):
-                self._controller_id = None
-                self.tariff = None
-                self.last_session = None
-                self._optional_due["history"] = 0
-                return "unmapped_connector"
+        evses = location.get("evses", [])
+        evse = next((item for item in evses
+                     if item.get("uid") == self.config[CONF_EVSE_UID]
+                     and item.get("evse_id") == self.config[CONF_EVSE_ID]), {})
+        connectors = evse.get("connectors")
+        mapped_connector = isinstance(connectors, list) and any(
+            isinstance(item, dict) and not isinstance(item.get("id"), bool)
+            and str(item.get("id")) == self.config[CONF_CONNECTOR_ID]
+            for item in connectors
+        )
+        mapped_id = evse.get("evseControllerId")
+        mapped_id = mapped_id if isinstance(mapped_id, str) and mapped_id and mapped_connector else None
+
+        def set_controller(controller_id: str | None) -> None:
             if controller_id != self._controller_id:
                 self.last_session = None
                 self._optional_due["history"] = 0
                 self.optional_updated.pop("history", None)
             self._controller_id = controller_id
+
+        if mapped_id:
+            set_controller(mapped_id)
+
+        async def update_tariff() -> str:
+            controllers = await self.client.async_get_tariff(self.config[CONF_LOCATION_ID])
+            matches = [
+                item for item in controllers
+                if (
+                    mapped_id and item.get("id") == mapped_id
+                    and item.get("locationId") in (None, self.config[CONF_LOCATION_ID])
+                    and item.get("evseId") in (None, self.config[CONF_EVSE_ID])
+                ) or (
+                    not mapped_id and item.get("locationId") == self.config[CONF_LOCATION_ID]
+                    and item.get("evseId") == self.config[CONF_EVSE_ID]
+                )
+            ]
+            # Preserve the older singleton mapping only when no explicit
+            # relationship is present; never override a conflicting ID.
+            if (not matches and not mapped_id and len(controllers) == len(evses) == 1
+                    and not controllers[0].get("locationId") and not controllers[0].get("evseId")):
+                matches = controllers
+            controller = matches[0] if len(matches) == 1 else None
+            controller_id = (controller or {}).get("id")
+            if not isinstance(controller_id, str) or not controller_id:
+                if not mapped_id:
+                    set_controller(None)
+                self.tariff = None
+                return "ambiguous_controller" if controllers else "empty"
+            if not mapped_connector:
+                set_controller(None)
+                self.tariff = None
+                return "unmapped_connector"
+            set_controller(controller_id)
             settings = controller.get("costSettings")
             if settings is None:
                 self.tariff = None

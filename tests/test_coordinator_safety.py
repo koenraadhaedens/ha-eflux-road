@@ -73,6 +73,7 @@ class Road(c.EFluxClient):
         self.details = {}
         self.optional_calls = []
         self.optional_errors = {}
+        self.evse_controller_id = None
 
     async def request(self, method, path, **kwargs):
         if path.startswith("/2/"):
@@ -97,6 +98,7 @@ class Road(c.EFluxClient):
             return self.history
         if path == "/1/map/locations":
             return [{"id": "location", "evses": [{"uid": "uid", "evse_id": "station",
+                "evseControllerId": self.evse_controller_id,
                 "status": "CHARGING", "capabilities": ["REMOTE_START_STOP_CAPABLE"],
                 "connectors": [{"id": "1"}]}]}]
         if path == "/1/remote-sessions/msp":
@@ -609,6 +611,35 @@ class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.coordinator.last_session)
         self.assertEqual(self.coordinator.optional_status["tariff"], "ambiguous_controller")
         self.assertFalse(any(path.endswith("/sessions/search/fast") for path in self.road.optional_calls))
+
+    async def test_captured_controller_evse_link_selects_tariff_and_history(self):
+        self.road.controllers[0].update(locationId="location", evseId="station")
+        self.road.controllers[0]["costSettings"][0]["pricePerKwh"] = 0.57
+        self.road.controllers.insert(0, {
+            "id": "other", "locationId": "location", "evseId": "other-station",
+            "costSettings": [{"connectorId": 1, "currency": "EUR", "pricePerKwh": 9}],
+        })
+        await self.coordinator._async_update_data()
+        self.assertEqual(self.coordinator.tariff.energy, 0.57)
+        self.assertEqual(self.coordinator.tariff.start, 0)
+        self.assertEqual(self.coordinator.tariff.time, 0)
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+
+    async def test_explicit_map_controller_allows_history_when_tariff_is_unavailable(self):
+        self.road.evse_controller_id = "controller"
+        self.road.optional_errors["tariff"] = c.EFluxRequestError(404)
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.tariff)
+        self.assertEqual(self.coordinator.optional_status["tariff"], "http_404")
+        self.assertEqual(self.coordinator.optional_status["history"], "ok")
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+
+    async def test_explicit_controller_mismatch_never_uses_singleton_fallback(self):
+        self.road.controllers[0].update(locationId="location", evseId="other-station")
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.tariff)
+        self.assertIsNone(self.coordinator.last_session)
+        self.assertEqual(self.coordinator.optional_status["tariff"], "ambiguous_controller")
 
     async def test_missing_tariff_does_not_prevent_history_for_a_unique_controller(self):
         self.road.controllers[0]["costSettings"] = None

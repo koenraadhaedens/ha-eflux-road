@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession
 
-from .const import API_URL, PROVIDER
+from .const import API_URL, CPO_API_URL, PROVIDER
 
 _LOGGER = logging.getLogger(__name__)
 _ENDPOINTS = {
@@ -119,10 +119,11 @@ class EFluxClient:
             headers["Content-Type"] = "application/json"
         status = None
         data = None
+        base_url = CPO_API_URL if path.startswith("/2/") else API_URL
         try:
             async with asyncio.timeout(15):
                 async with self._session.request(
-                    method, API_URL + path, headers=headers, json=payload,
+                    method, base_url + path, headers=headers, json=payload,
                     allow_redirects=False,
                 ) as response:
                     status = response.status

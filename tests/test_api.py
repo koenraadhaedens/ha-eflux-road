@@ -22,6 +22,8 @@ async def main():
     slow_started, finish_slow = asyncio.Event(), asyncio.Event()
 
     async def route(request):
+        expected_port = cpo_port if request.path.startswith("/2/") else port
+        assert request.url.port == expected_port
         seen.append((
             request.method,
             request.path,
@@ -148,8 +150,16 @@ async def main():
     server = web.TCPSite(runner, "127.0.0.1", 0)
     await server.start()
     port = server._server.sockets[0].getsockname()[1]
+    cpo_app = web.Application()
+    cpo_app.router.add_route("*", "/{path:.*}", route)
+    cpo_runner = web.AppRunner(cpo_app)
+    await cpo_runner.setup()
+    cpo_server = web.TCPSite(cpo_runner, "127.0.0.1", 0)
+    await cpo_server.start()
+    cpo_port = cpo_server._server.sockets[0].getsockname()[1]
     try:
         with (patch.object(api, "API_URL", f"http://127.0.0.1:{port}"),
+              patch.object(api, "CPO_API_URL", f"http://127.0.0.1:{cpo_port}"),
               TestCase().assertLogs(api.__name__, level="DEBUG") as captured):
             async with ClientSession() as session:
                 client = api.EFluxClient(session, device_token="initial-device")
@@ -257,6 +267,7 @@ async def main():
             assert f"path=/1/cards/mine status={code}" in logs
         print("API methods, paired refresh, HTTP failures, malformed JSON and private debug logging checked.")
     finally:
+        await cpo_runner.cleanup()
         await runner.cleanup()
 
 

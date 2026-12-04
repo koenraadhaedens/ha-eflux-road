@@ -118,6 +118,9 @@ Alleen de vastgelegde leesverzoeken worden gebruikt: CPO-sessiehistorie,
 sessiedetails en controllerzoekresultaten met `costSettings`. Het schrijvende
 `cost-settings`-endpoint wordt nooit aangeroepen. Bestaande start- en stopacties
 blijven apart beschikbaar en worden niet door deze uitleesfunctie aangeroepen.
+De CPO-leesverzoeken gebruiken `https://api.e-flux.nl`, zoals het dashboard
+in de HAR-export. Authenticatie, kaartgegevens, het kaartoverzicht en de
+bestaande start- en stopverzoeken blijven `https://api.road.io` gebruiken.
 
 Historie wordt maximaal iedere vijf minuten opgehaald, tarieven iedere vijftien
 minuten en details van een gekoppelde actieve sessie iedere minuut. Een
@@ -127,11 +130,14 @@ sessie is het eerste passende record met een terminale status of geldige eindtij
 `createdAt` aflopend gesorteerde historie, niet noodzakelijk het record met de
 laatste eindtijd. Dit is geen volledige historische export.
 
-De huidige configuratie bevat geen expliciete koppeling tussen controller-ID
-en EVSE-ID. Daarom zijn historie en tarieven alleen beschikbaar wanneer de
-locatie precies een EVSE en een controller bevat en de connector ondubbelzinnig
-matcht. Bij meerdere controllers/EVSEs blijft deze informatie onbekend; er wordt
-geen controller geraden op basis van een herhaald connectornummer.
+De integratie koppelt de gekozen EVSE aan een controller via
+`evseControllerId`, of via de expliciete combinatie `locationId` en `evseId`
+in de controllerzoekresultaten. De gekozen connector moet ook matchen.
+Zonder expliciete koppeling blijft de bestaande terugval voor precies een
+EVSE en een controller beschikbaar, maar nooit bij conflicterende ID's.
+Een herhaald connectornummer alleen bewijst geen koppeling. Als de
+kaartresponse al `evseControllerId` bevat, kan historie ook worden opgehaald
+wanneer het tariefverzoek mislukt.
 
 Backendkosten gebruiken uitsluitend `totalCost` met de teruggegeven `currency`.
 Dit is een CPO-backendwaarde, niet automatisch de uiteindelijke chauffeursprijs.
@@ -145,7 +151,9 @@ vermeldt de btw-betekenis als niet gespecificeerd.
 Het basisenergietarief is `pricePerKwh`; `surchargePerKwh` staat apart als
 attribuut en wordt niet opgeteld. Bij ingeschakelde of onbekende
 `enableEnergyMarketTracking` blijft het actuele energietarief onbekend.
-Het vastgelegde voorbeeld geeft EUR 0,55/kWh als basistarief. Er worden geen
+De nieuwe HAR-export toont na een tariefwijziging EUR 0,57/kWh als basistarief,
+met EUR 0 voor het start- en uurtarief. Dit zijn API-waarden, geen vaste
+standaardwaarden in de integratie. Er worden geen
 idle-tarief- of geldig-vanaf-sensoren gemaakt omdat die velden niet zijn
 vastgelegd. Ontbrekende waarden blijven onbekend, nooit automatisch nul.
 
@@ -157,6 +165,16 @@ endpoints leidt tot een uur wachttijd; bij HTTP 429 wordt `Retry-After`
 gerespecteerd. HTTP 401 en niet-vernieuwbare sessies gebruiken de bestaande
 herauthenticatieflow. MSP-accounts hebben mogelijk geen toegang tot deze
 CPO-endpoints.
+
+`no_active_session` betekent dat de account- en remote-startresponses geen
+uniek gekoppelde huidige sessie leveren. `CHARGING` op de connector alleen
+bewijst geen sessie-ID, energie, duur of kosten. `UNKNOWN` bij een startstatus
+kan betekenen dat er geen remote-startrecord is; een sessie die met een
+fysieke laadpas is gestart hoeft zo'n record niet te hebben. De nieuwe
+tarief-HAR bevat geen sessiehistorie- of actieve-sessieresponses en kan deze
+ontbrekende gegevens dus niet verklaren. Controleer bij onbekende waarden
+eerst `resource_status` in de sensorattributen; `http_404` is een mislukte
+uitlezing, niet een bevestiging dat het tarief of de sessie ontbreekt.
 
 ## API-diagnose en privacy
 

@@ -2,6 +2,7 @@
 
 DOMAIN = "eflux_road"
 API_URL = "https://api.road.io"
+CPO_API_URL = "https://api.e-flux.nl"
 PROVIDER = "5e833daeadadc4003fdf7fb2"
 CONF_SESSION_TOKEN = "session_token"
 CONF_DEVICE_TOKEN = "device_token"
