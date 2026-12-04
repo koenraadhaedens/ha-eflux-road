@@ -74,6 +74,8 @@ class Road(c.EFluxClient):
         self.optional_calls = []
         self.optional_errors = {}
         self.evse_controller_id = None
+        self.cpo_location_id = "location"
+        self.discovery_controllers = []
 
     async def request(self, method, path, **kwargs):
         if path.startswith("/2/"):
@@ -83,6 +85,10 @@ class Road(c.EFluxClient):
             )
             if name in self.optional_errors:
                 raise self.optional_errors[name]
+            if name in {"tariff", "history"} and not path.startswith(
+                f"/2/locations/cpo/{self.cpo_location_id}/"
+            ):
+                raise c.EFluxRequestError(404)
             if name == "details":
                 return {"data": self.details}
             records = self.controllers if name == "tariff" else self.sessions
@@ -92,6 +98,8 @@ class Road(c.EFluxClient):
             }}
         if path == "/1/cards/mine":
             return [{"status": "ACTIVE", "tokenId": "token", "token": {"id": "token", "visualNumber": "card"}}]
+        if path == "/1/evse-controllers/mine":
+            return self.discovery_controllers
         if path == "/1/active-sessions/mine":
             return self.active
         if path == "/1/remote-sessions/msp/mine":
@@ -624,6 +632,135 @@ class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.coordinator.tariff.start, 0)
         self.assertEqual(self.coordinator.tariff.time, 0)
         self.assertEqual(self.coordinator.last_session.energy, 12.3)
+
+    def cpo_connector_mapping(self):
+        self.road.cpo_location_id = "cpo-location"
+        controller = self.road.controllers[0]
+        controller.update(
+            locationId="cpo-location", evseId="STATIONLEVEL",
+            connectors=[{"_id": "uid", "connectorId": 1, "evseId": "station"}],
+        )
+        self.road.discovery_controllers = [controller]
+        self.road.sessions[0]["locationId"] = "cpo-location"
+
+    async def test_public_map_ids_resolve_to_distinct_cpo_location_and_controller(self):
+        self.cpo_connector_mapping()
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["connector"], "CHARGING")
+        self.assertEqual(self.coordinator.tariff.energy, 0.55)
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+        self.assertEqual(self.coordinator.optional_status["tariff"], "ok")
+        self.assertEqual(self.coordinator.optional_status["history"], "ok")
+        self.assertIn(
+            "/2/locations/cpo/cpo-location/sessions/search/fast", self.road.optional_calls,
+        )
+        self.assertEqual(self.road.starts, 0)
+        self.assertEqual(self.road.stops, [])
+
+    async def test_conflicting_or_ambiguous_cpo_connector_mapping_is_not_guessed(self):
+        self.cpo_connector_mapping()
+        controller = self.road.discovery_controllers[0]
+        for change in (
+            {"connectors": [{"_id": "other", "connectorId": 1, "evseId": "station"}]},
+            {"connectors": [{"_id": "uid", "connectorId": 2, "evseId": "station"}]},
+            {"connectors": [{"_id": "uid", "connectorId": 1, "evseId": "other"}]},
+        ):
+            with self.subTest(change=change):
+                self.road.discovery_controllers = [{**controller, **change}]
+                self.coordinator._optional_due["tariff"] = 0
+                await self.coordinator._async_update_data()
+                self.assertIsNone(self.coordinator.tariff)
+                self.assertIsNone(self.coordinator.last_session)
+        self.road.discovery_controllers = [controller, {**controller, "id": "other"}]
+        self.coordinator._optional_due["tariff"] = 0
+        await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.tariff)
+        self.assertIsNone(self.coordinator.last_session)
+
+    async def test_resolved_cpo_location_is_reused_on_later_tariff_refreshes(self):
+        self.cpo_connector_mapping()
+        await self.coordinator._async_update_data()
+        self.road.discovery_controllers = []
+        self.road.optional_calls.clear()
+        self.coordinator._optional_due["tariff"] = 0
+        await self.coordinator._async_update_data()
+        self.assertEqual(self.coordinator.tariff.energy, 0.55)
+        self.assertNotIn(
+            "/2/locations/cpo/location/evse-controllers/search", self.road.optional_calls,
+        )
+
+    def cpo_active_session(self):
+        self.cpo_connector_mapping()
+        self.road.active = []
+        self.road.history = []
+        self.road.sessions.insert(0, {
+            "id": "cpo-live", "locationId": "cpo-location",
+            "evseControllerId": "controller", "connectorId": "1",
+            "status": "ACTIVE", "endedAt": None, "kwh": 1.2,
+            "startedAt": "2026-12-04T10:00:00Z",
+        })
+        self.road.details = {
+            "id": "cpo-live", "status": "ACTIVE", "kwh": 2.5,
+            "startedAt": "2026-12-04T10:00:00Z", "durationSeconds": 600,
+            "totalCost": 1.375, "currency": "EUR",
+        }
+
+    async def test_cpo_current_session_is_loaded_without_an_msp_remote_start(self):
+        self.cpo_active_session()
+        data = await self.coordinator._async_update_data()
+        self.assertEqual(data["active"], 1)
+        self.assertEqual(data["session_energy"], 2.5)
+        self.assertEqual(data["session_started"], "2026-12-04T10:00:00+00:00")
+        self.assertEqual(data["charging_state"], "ACTIVE")
+        self.assertEqual(data["remote_connector"], "ACTIVE")
+        self.assertEqual(data["remote_connector_raw"], "UNKNOWN")
+        self.assertEqual(self.coordinator.current_session.cost, 1.375)
+        self.assertEqual(self.coordinator.current_session.duration, 600)
+        self.assertEqual(self.coordinator.last_session.energy, 12.3)
+        self.assertEqual(self.road.starts, 0)
+        self.assertEqual(self.road.stops, [])
+
+    async def test_cpo_session_change_and_disappearance_never_reuse_previous_cost(self):
+        self.cpo_active_session()
+        await self.coordinator._async_update_data()
+        self.road.sessions[0]["id"] = "next-session"
+        self.road.optional_errors["details"] = c.EFluxRequestError(503)
+        self.coordinator._optional_due["history"] = 0
+        data = await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session)
+        self.assertEqual(data["session_energy"], 1.2)
+        self.road.sessions.pop(0)
+        self.coordinator._optional_due["history"] = 0
+        data = await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session)
+        self.assertIsNone(data["session_energy"])
+        self.assertEqual(self.coordinator.optional_status["details"], "no_active_session")
+
+    async def test_older_active_cpo_record_never_overrides_newest_completed_session(self):
+        self.cpo_connector_mapping()
+        self.road.sessions.append({
+            "id": "stale-active", "locationId": "cpo-location",
+            "evseControllerId": "controller", "connectorId": "1",
+            "status": "ACTIVE", "endedAt": None, "kwh": 1.2,
+        })
+        data = await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session)
+        self.assertIsNone(data["session_energy"])
+        self.assertEqual(data["remote_connector"], "COMPLETED")
+        self.assertFalse(any(path.startswith("/2/sessions/") for path in self.road.optional_calls))
+
+    async def test_completed_cpo_details_clear_current_telemetry(self):
+        self.cpo_connector_mapping()
+        self.road.sessions.insert(0, {
+            "id": "cpo-live", "locationId": "cpo-location",
+            "evseControllerId": "controller", "connectorId": "1",
+            "status": "ACTIVE", "endedAt": None, "kwh": 1.2,
+        })
+        self.road.details = {"id": "cpo-live", "status": "COMPLETED", "kwh": 1.2}
+        data = await self.coordinator._async_update_data()
+        self.assertIsNone(self.coordinator.current_session)
+        self.assertIsNone(data["session_energy"])
+        self.assertEqual(data["active"], 0)
 
     async def test_explicit_map_controller_allows_history_when_tariff_is_unavailable(self):
         self.road.evse_controller_id = "controller"

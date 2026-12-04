@@ -17,11 +17,11 @@ Start en volg je E-Flux (Road.io) laadsessies rechtstreeks vanuit Home Assistant
 - **Voorzichtige herhaling**: Een nieuwe poging volgt alleen wanneer E-Flux bevestigt dat het vorige verzoek is afgewezen. Een onzekere uitkomst blokkeert nieuwe verzoeken tot E-Flux de uitkomst toont. Verschijnt er binnen twee minuten geen nieuw startverzoek en is er geen actieve sessie, dan vervalt de blokkade. Een directe weigering (HTTP 4xx) zonder nieuw startverzoek blokkeert niet.
 - **Sensoren & Statussen**:
   - `sensor.e_flux_laadpaal_connectorstatus`: Actuele connectorstatus (bijv. `AVAILABLE`, `PREPARING`, `CHARGING`, `OCCUPIED`).
-  - `sensor.e_flux_laadpaal_actieve_sessies`: Aantal actieve laadsessies op je account.
+  - `sensor.e_flux_laadpaal_actieve_sessies`: Aantal uit het MSP-overzicht, met minimaal één bij een expliciet actieve CPO-sessie op de gekozen connector. De bronnen worden niet opgeteld om dubbeltelling te voorkomen.
   - `sensor.e_flux_laadpaal_laatste_startstatus`: Status van het laatste startverzoek (`STARTING`, `COMPLETED`, `CANCELLED` met foutreden in attributen).
   - Laatste sessiestatus en oorspronkelijke startstatus van het gekozen laadpunt, plus het tijdstip van de laatste geslaagde E-Flux-update.
   - `sensor.e_flux_laadpaal_laatste_startverzoek`: Statusmelding van de startflow.
-  - Energie, begintijd en laadstatus van de huidige sessie, wanneer Road deze gegevens aan de gekozen sessie koppelt.
+  - Energie, begintijd en laadstatus van de huidige sessie, via een gekoppelde remote-sessie of de nieuwste expliciet actieve CPO-sessie op de gekozen connector.
   - Gemaskeerde laadpas en passtatus, beschikbaarheid volgens E-Flux en maximaal laadvermogen wanneer bekend.
 - **Bediening**:
   - Knop: `button.e_flux_laadpaal_start_laadsessie`
@@ -122,8 +122,10 @@ De CPO-leesverzoeken gebruiken `https://api.e-flux.nl`, zoals het dashboard
 in de HAR-export. Authenticatie, kaartgegevens, het kaartoverzicht en de
 bestaande start- en stopverzoeken blijven `https://api.road.io` gebruiken.
 
-Historie wordt maximaal iedere vijf minuten opgehaald, tarieven iedere vijftien
-minuten en details van een gekoppelde actieve sessie iedere minuut. Een
+Historie wordt maximaal iedere vijf minuten opgehaald, of iedere minuut
+wanneer er geen gekoppelde MSP-sessie is en de CPO-historie de huidige sessie
+moet identificeren. Tarieven worden iedere vijftien minuten opgehaald en
+details van een gekoppelde actieve sessie iedere minuut. Een
 sessiewissel kan historie eerder verversen. Zoekverzoeken gebruiken pagina's
 van twintig records, met maximaal vijf pagina's per uitlezing. De laatste
 sessie is het eerste passende record met een terminale status of geldige eindtijd in de door
@@ -133,6 +135,13 @@ laatste eindtijd. Dit is geen volledige historische export.
 De integratie koppelt de gekozen EVSE aan een controller via
 `evseControllerId`, of via de expliciete combinatie `locationId` en `evseId`
 in de controllerzoekresultaten. De gekozen connector moet ook matchen.
+Het publieke kaartoverzicht gebruikt andere locatie- en EVSE-UID's dan de
+CPO-endpoints: de kaart-EVSE is een connector, niet de CPO-controller. Bij
+HTTP 404 zoekt de integratie via het bestaande accountcontrolleroverzicht
+een unieke connector met dezelfde EVSE-ID, connectornummer en, indien
+aanwezig, connectorobject-ID. De expliciete `locationId` en controller-ID
+uit dat record worden vervolgens voor CPO-tarieven en historie gebruikt.
+De instellingen voor bestaande start- en stopverzoeken worden niet gewijzigd.
 Zonder expliciete koppeling blijft de bestaande terugval voor precies een
 EVSE en een controller beschikbaar, maar nooit bij conflicterende ID's.
 Een herhaald connectornummer alleen bewijst geen koppeling. Als de
@@ -166,13 +175,21 @@ gerespecteerd. HTTP 401 en niet-vernieuwbare sessies gebruiken de bestaande
 herauthenticatieflow. MSP-accounts hebben mogelijk geen toegang tot deze
 CPO-endpoints.
 
-`no_active_session` betekent dat de account- en remote-startresponses geen
-uniek gekoppelde huidige sessie leveren. `CHARGING` op de connector alleen
+`no_active_session` betekent dat noch de remote-startresponses noch de
+nieuwste passende CPO-transactie een huidige sessie identificeren.
+De nieuwste passende CPO-transactie wordt alleen als huidig gebruikt bij
+een expliciete status `ACTIVE`, zonder eindtijd en met een sessie-ID.
+Een oudere `ACTIVE`-transactie achter een nieuwere afgeronde transactie
+wordt niet als huidig gebruikt. Sessiedetails leveren vervolgens de actuele
+energie, duur en kosten. `ACTIVE` is hierbij de sessiestatus, geen bewijs
+van het actuele laadvermogen. `CHARGING` op de connector alleen
 bewijst geen sessie-ID, energie, duur of kosten. `UNKNOWN` bij een startstatus
 kan betekenen dat er geen remote-startrecord is; een sessie die met een
 fysieke laadpas is gestart hoeft zo'n record niet te hebben. De nieuwe
-tarief-HAR bevat geen sessiehistorie- of actieve-sessieresponses en kan deze
-ontbrekende gegevens dus niet verklaren. Controleer bij onbekende waarden
+tarief-HAR bevat geen sessiehistorie- of actieve-sessieresponses.
+Met aanvullende alleen-lezen backendcontroles is bevestigd dat een
+CPO-sessie actief kan zijn terwijl het MSP-overzicht leeg is.
+Controleer bij onbekende waarden
 eerst `resource_status` in de sensorattributen; `http_404` is een mislukte
 uitlezing, niet een bevestiging dat het tarief of de sessie ontbreekt.
 

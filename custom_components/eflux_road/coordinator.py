@@ -189,6 +189,8 @@ class EFluxCoordinator(DataUpdateCoordinator):
         self._optional_due = {"tariff": 0.0, "history": 0.0, "details": 0.0}
         self._optional_limited_until = {"tariff": 0.0, "history": 0.0, "details": 0.0}
         self._controller_id: str | None = None
+        self._cpo_location_id: str = self.config[CONF_LOCATION_ID]
+        self._cpo_live: dict | None = None
         self._detail_id: str | None = None
         self.history_records = 0
         self.history_total = 0
@@ -328,9 +330,24 @@ class EFluxCoordinator(DataUpdateCoordinator):
                                         PENDING_TIMEOUT)
                     self._clear_pending()
             await self._update_optional(location, live)
+            if self._cpo_live is not None:
+                selected_status = status(self._cpo_live)
+            elif not latest_selected and self.last_session is not None:
+                selected_status = self.last_session.status or "UNKNOWN"
+            if live is None and self._cpo_live is not None:
+                live = self._cpo_live
+                if self.current_session is not None:
+                    live = {
+                        "kwh": self.current_session.energy,
+                        "startedAt": (
+                            self.current_session.started.isoformat()
+                            if self.current_session.started else None
+                        ),
+                        "chargingState": self.current_session.status,
+                    }
             return {
                 "connector": status(evse) or "UNKNOWN",
-                "active": len(active),
+                "active": max(len(active), int(self._cpo_live is not None)),
                 "remote": status(latest) or "UNKNOWN",
                 "remote_connector": selected_status,
                 "remote_connector_raw": selected_raw_status,
@@ -399,6 +416,7 @@ class EFluxCoordinator(DataUpdateCoordinator):
         def set_controller(controller_id: str | None) -> None:
             if controller_id != self._controller_id:
                 self.last_session = None
+                self._cpo_live = None
                 self._optional_due["history"] = 0
                 self.optional_updated.pop("history", None)
             self._controller_id = controller_id
@@ -406,16 +424,60 @@ class EFluxCoordinator(DataUpdateCoordinator):
         if mapped_id:
             set_controller(mapped_id)
 
+        def connector_matches(controller: dict) -> bool:
+            items = controller.get("connectors")
+            return isinstance(items, list) and sum(
+                1 for item in items
+                if isinstance(item, dict)
+                and not isinstance(item.get("connectorId"), bool)
+                and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]
+                and item.get("evseId") == self.config[CONF_EVSE_ID]
+                and item.get("_id") in (None, self.config[CONF_EVSE_UID])
+            ) == 1
+
         async def update_tariff() -> str:
-            controllers = await self.client.async_get_tariff(self.config[CONF_LOCATION_ID])
+            try:
+                controllers = await self.client.async_get_tariff(self._cpo_location_id)
+            except EFluxRequestError as err:
+                if err.status != 404:
+                    raise
+                # The public map returns Road Hub IDs, not CPO resource IDs.
+                # Resolve only through the account controller's own connector.
+                discovered = await self.client.async_get_controllers()
+                if (not isinstance(discovered, list) or len(discovered) >= 100
+                        or not all(isinstance(item, dict) for item in discovered)):
+                    raise EFluxError("Cannot verify complete account controller mapping") from err
+                candidates = [
+                    item for item in discovered
+                    if isinstance(item.get("id"), str) and item["id"]
+                    and isinstance(item.get("locationId"), str) and item["locationId"]
+                    and connector_matches(item)
+                ]
+                if len(candidates) != 1:
+                    raise
+                candidate = candidates[0]
+                set_controller(candidate["id"])
+                if candidate["locationId"] == self._cpo_location_id:
+                    raise
+                self._cpo_location_id = candidate["locationId"]
+                self.last_session = None
+                self._cpo_live = None
+                self._optional_due["history"] = 0
+                self.optional_updated.pop("history", None)
+                controllers = await self.client.async_get_tariff(self._cpo_location_id)
             matches = [
                 item for item in controllers
-                if (
+                if item.get("locationId") in (None, self._cpo_location_id)
+                and (
+                    connector_matches(item)
+                    and (self._cpo_location_id == self.config[CONF_LOCATION_ID]
+                         or item.get("id") == self._controller_id)
+                ) or (
                     mapped_id and item.get("id") == mapped_id
-                    and item.get("locationId") in (None, self.config[CONF_LOCATION_ID])
+                    and item.get("locationId") in (None, self._cpo_location_id)
                     and item.get("evseId") in (None, self.config[CONF_EVSE_ID])
                 ) or (
-                    not mapped_id and item.get("locationId") == self.config[CONF_LOCATION_ID]
+                    not mapped_id and item.get("locationId") == self._cpo_location_id
                     and item.get("evseId") == self.config[CONF_EVSE_ID]
                 )
             ]
@@ -455,25 +517,38 @@ class EFluxCoordinator(DataUpdateCoordinator):
         async def update_history() -> str:
             if self._controller_id is None:
                 self.last_session = None
+                self._cpo_live = None
                 return "unmapped_controller"
             skip = 0
+            newest_seen = False
+            cpo_live = None
             for _ in range(5):
                 page = await self.client.async_get_session_history(
-                    self.config[CONF_LOCATION_ID], skip=skip,
+                    self._cpo_location_id, skip=skip,
                 )
                 self.history_total = page.total
                 self.history_records = skip + len(page.records)
                 for item in page.records:
-                    if (item.get("locationId") == self.config[CONF_LOCATION_ID]
+                    if (item.get("locationId") == self._cpo_location_id
                             and item.get("evseControllerId") == self._controller_id
                             and not isinstance(item.get("connectorId"), bool)
-                            and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]
-                            and (timestamp(item.get("endedAt")) is not None or status(item) in TERMINAL)):
-                        self.last_session = SessionData.from_api(item)
-                        return "ok"
+                            and str(item.get("connectorId")) == self.config[CONF_CONNECTOR_ID]):
+                        if not newest_seen:
+                            newest_seen = True
+                            if (status(item) == "ACTIVE" and item.get("endedAt") is None
+                                    and isinstance(item.get("id"), str) and item["id"]):
+                                cpo_live = {key: item.get(key) for key in (
+                                    "id", "kwh", "startedAt", "status",
+                                )}
+                                cpo_live["chargingState"] = status(item)
+                        if timestamp(item.get("endedAt")) is not None or status(item) in TERMINAL:
+                            self.last_session = SessionData.from_api(item)
+                            self._cpo_live = cpo_live
+                            return "ok"
                 skip += len(page.records)
                 if skip >= page.total:
                     self.last_session = None
+                    self._cpo_live = cpo_live
                     return "empty"
             raise EFluxError("No matching session in bounded history")
 
@@ -483,8 +558,13 @@ class EFluxCoordinator(DataUpdateCoordinator):
             data = await self.client.async_get_session_details(self._detail_id)
             parsed = SessionData.from_api(data)
             self.current_session = None if parsed.ended is not None or parsed.status in TERMINAL else parsed
+            if self.current_session is None and self._cpo_live is not None:
+                self._cpo_live = None
+                self._optional_due["history"] = 0
             return "ok"
 
+        await self._optional_read("history", update_history, 60 if live is None else 300)
+        live = live or self._cpo_live
         session_id = (live or {}).get("id")
         session_id = session_id if isinstance(session_id, str) and session_id else None
         if session_id != self._detail_id:
@@ -494,13 +574,11 @@ class EFluxCoordinator(DataUpdateCoordinator):
             self._detail_id = session_id
             self._optional_due["details"] = 0
             self.optional_updated.pop("details", None)
-        updates = [self._optional_read("history", update_history, 300)]
         if session_id:
-            updates.append(self._optional_read("details", update_details, 60))
+            await self._optional_read("details", update_details, 60)
         else:
             self.current_session = None
             self.optional_status["details"] = "no_active_session"
-        await asyncio.gather(*updates)
 
     def _clear_pending(self) -> None:
         """Forget a start request once its outcome is known."""
