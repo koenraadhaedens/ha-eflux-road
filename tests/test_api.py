@@ -1,7 +1,9 @@
 """Focused tests for login and error handling, using a local fake Road API."""
 
 import asyncio
+import base64
 import importlib
+import json
 import sys
 import types
 from pathlib import Path
@@ -16,10 +18,17 @@ sys.modules["eflux_road"] = package
 api = importlib.import_module("eflux_road.api")
 
 
+def session_token(claims):
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
+
+
 async def main():
     seen = []
     search_case = "ok"
     slow_started, finish_slow = asyncio.Event(), asyncio.Event()
+    embedded_token = session_token({"deviceToken": "embedded-device"})
+    embedded_renewed = session_token({"deviceToken": "embedded-rotated-device"})
 
     async def route(request):
         expected_port = cpo_port if request.path.startswith("/2/") else port
@@ -88,6 +97,8 @@ async def main():
             )
         if request.path == "/1/auth/login":
             payload = await request.json()
+            if payload["email"] == "embedded":
+                return web.json_response({"data": {"token": embedded_token}})
             if payload["email"] == "verification":
                 return web.Response(status=403, text="Verification required", content_type="text/html")
             if payload["email"] == "mfa":
@@ -99,6 +110,9 @@ async def main():
                 "private-customer-key": "private-customer-value",
             })
         if request.path == "/1/auth/refresh":
+            if request.headers.get("Authorization") == f"Bearer {embedded_token}":
+                assert request.headers.get("X-Device-Id") == "embedded-device"
+                return web.json_response({"data": {"token": embedded_renewed}})
             assert request.headers.get("Authorization") == "Bearer login-token"
             assert request.headers.get("X-Device-Id") == "initial-device"
             assert request.headers.get("Content-Type") == "application/json"
@@ -162,6 +176,18 @@ async def main():
               patch.object(api, "CPO_API_URL", f"http://127.0.0.1:{cpo_port}"),
               TestCase().assertLogs(api.__name__, level="DEBUG") as captured):
             async with ClientSession() as session:
+                imported = api.EFluxClient(session, embedded_token)
+                assert imported.device_token == "embedded-device"
+                assert await imported.refresh() == (embedded_renewed, "embedded-rotated-device")
+                explicit = api.EFluxClient(session, embedded_token, "explicit-device")
+                assert explicit.device_token == "explicit-device"
+                for claims in ([], {"deviceToken": None}, {"deviceToken": 123}, {"deviceToken": ""}):
+                    assert api.EFluxClient(session, session_token(claims)).device_token is None
+                for malformed in ("not-a-jwt", "header.invalid!.signature"):
+                    assert api.EFluxClient(session, malformed).device_token is None
+                signed_in = api.EFluxClient(session)
+                assert await signed_in.login("embedded", "password") == embedded_token
+                assert signed_in.device_token == "embedded-device"
                 client = api.EFluxClient(session, device_token="initial-device")
                 assert await client.login("test", "password") == "login-token"
                 await client.validate()
@@ -252,6 +278,7 @@ async def main():
         for secret in (
             "login-token", "rotated-token", "initial-device", "rotated-device",
             "old-token", "new-token", "old-device", "new-device", "password",
+            "embedded-device", "embedded-rotated-device", embedded_token, embedded_renewed,
             "Authorization", "private", "?case=", "&secret=",
         ):
             assert secret not in logs, f"Sensitive value found in debug logging: {secret}"

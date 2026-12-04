@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import json
 import logging
 import re
 from typing import Any
@@ -38,6 +40,26 @@ _SAFE_RESPONSE_KEYS = {
     "externalCalculatedPrice", "externalCalculatedPriceIncVat", "reimbursementAmount",
     "vatInfo", "driverVatInfo", "rawRecord", "sync",
 }
+
+
+def session_claims(token: str | None) -> dict[str, Any]:
+    """Decode session metadata, not proof of authentication; the API validates it."""
+    if not isinstance(token, str):
+        return {}
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except (ValueError, IndexError, TypeError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def session_device_token(token: str | None) -> str | None:
+    """Recover Road's paired renewal credential from a bare session JWT."""
+    value = session_claims(token).get("deviceToken")
+    return value if isinstance(value, str) and value.strip() else None
+
 
 def _safe_path(path: str) -> str:
     """Log only known routes, never query values or resource identifiers."""
@@ -98,7 +120,7 @@ class EFluxClient:
         # Road's dashboard pairs its bearer session with this rotating device
         # credential. It is deliberately kept separate from the JWT because
         # both values rotate together after a successful refresh.
-        self.device_token = device_token
+        self.device_token = device_token or session_device_token(token)
         self.refresh_requested = False
 
     async def request(
@@ -302,7 +324,7 @@ class EFluxClient:
         if not isinstance(token, str) or not token:
             raise EFluxAuthError("No session returned")
         self.token = token
-        device_token = data.get("deviceToken")
+        device_token = data.get("deviceToken", session_device_token(token))
         if isinstance(device_token, str) and device_token:
             self.device_token = device_token
         return token
@@ -320,7 +342,7 @@ class EFluxClient:
         if not isinstance(data, dict):
             raise EFluxAuthError("Unexpected session renewal response")
         token = data.get("token")
-        rotated_device = data.get("deviceToken", self.device_token)
+        rotated_device = data.get("deviceToken", session_device_token(token) or self.device_token)
         if not isinstance(token, str) or not token:
             raise EFluxAuthError("E-Flux did not return a renewed session")
         if not isinstance(rotated_device, str) or not rotated_device:

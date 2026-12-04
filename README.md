@@ -100,6 +100,20 @@ Deze stappen zijn bedoeld voor **Google Chrome op een computer**. Het commando w
 
 Behandel de volledige export als een wachtwoord: deel hem niet via chat, screenshots of GitHub. Zolang Road de gekoppelde sessie accepteert, ververst Home Assistant deze zelf. Log je uit, trekt Road het apparaat-token in, of faalt een vernieuwing, dan vraagt Home Assistant om opnieuw te configureren. Tot die tijd blokkeert de integratie een nieuwe start of stop liever dan met onzekere inloggegevens te handelen.
 
+Een losse JWT wordt ook ondersteund wanneer Road daarin `deviceToken` heeft
+opgenomen. De integratie herstelt het apparaat-token dan uit die JWT, ook bij
+het laden van oudere configuraties die alleen de JWT bevatten. Dit vervangt
+geen authenticatiecontrole: de API blijft de sessie valideren. Een expliciet
+meegeleverd apparaat-token heeft voorrang. De volledige browserexport blijft
+aanbevolen, omdat niet iedere JWT zo'n ingebouwde vernieuwingscredential bevat.
+
+Bij **E-Flux-sessie moet opnieuw worden gekoppeld** ontbreekt de gekoppelde
+vernieuwingscredential. Alleen dezelfde losse JWT opnieuw plakken lost dat
+in oudere versies niet op. Gebruik in de melding **Aandacht vereist** de
+knop **Opnieuw configureren** en plak een verse volledige browserexport.
+Een ingetrokken of niet meer geaccepteerde sessie vereist opnieuw inloggen
+in het E-Flux-dashboard; een integratie-update kan die niet geldig maken.
+
 ## Sessies, kosten en tarieven
 
 De bestaande API-verzoeken staan centraal in `custom_components/eflux_road/api.py`.

@@ -821,6 +821,34 @@ class OptionalResourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.entry.data["session_token"], renewed)
         self.assertEqual(self.entry.data["device_token"], "new-device")
 
+    async def test_legacy_jwt_only_entry_recovers_and_persists_renewal_pair(self):
+        def token(expiry, device):
+            payload = {"exp": expiry, "deviceToken": device}
+            encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+            return f"header.{encoded}.signature"
+
+        old_token = token(time.time() + 300, "embedded-device")
+        renewed = token(time.time() + 7200, "renewed-device")
+        self.entry.data["session_token"] = old_token
+        client = c.EFluxClient(AsyncMock(), old_token)
+
+        async def rotate():
+            self.assertEqual(client.device_token, "embedded-device")
+            client.token = renewed
+            client.device_token = "renewed-device"
+            return renewed, "renewed-device"
+
+        client.refresh = AsyncMock(side_effect=rotate)
+        coordinator = c.EFluxCoordinator(self.hass, self.entry, client)
+        await asyncio.gather(*(coordinator.ensure_session() for _ in range(4)))
+        client.refresh.assert_awaited_once()
+        self.assertEqual(self.entry.data["session_token"], renewed)
+        self.assertEqual(self.entry.data["device_token"], "renewed-device")
+        restored = c.EFluxClient(
+            AsyncMock(), self.entry.data["session_token"], self.entry.data["device_token"],
+        )
+        self.assertEqual(restored.device_token, "renewed-device")
+
     async def test_diagnostics_exclude_config_raw_bodies_and_identifiers(self):
         await self.coordinator._async_update_data()
         self.hass.data["eflux_road"] = {self.entry.entry_id: self.coordinator}

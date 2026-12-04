@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -17,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import EFluxAuthError, EFluxClient, EFluxError, EFluxRequestError
+from .api import EFluxAuthError, EFluxClient, EFluxError, EFluxRequestError, session_claims
 from .const import (
     CONF_CARD_ID, CONF_CONNECTOR_ID, CONF_EVSE_ID, CONF_EVSE_UID, CONF_LOCATION_ID,
     CONF_DEVICE_TOKEN, CONF_SESSION_TOKEN, DOMAIN,
@@ -154,15 +152,7 @@ def selected_live_session(remote: list[dict], active: list[dict], config: dict):
 
 def jwt_expiry(token: str) -> float:
     """Read a session's expiration without exposing its contents."""
-    try:
-        payload = token.split(".")[1]
-        payload += "=" * (-len(payload) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(payload))
-        if not isinstance(claims, dict):
-            return 0
-        return number(claims.get("exp"), nonnegative=True) or 0
-    except (ValueError, IndexError, TypeError):
-        return 0
+    return number(session_claims(token).get("exp"), nonnegative=True) or 0
 
 
 class EFluxCoordinator(DataUpdateCoordinator):
