@@ -18,7 +18,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import EFluxAuthError, EFluxClient, EFluxError, EFluxRequestError, session_claims
 from .const import (
     CONF_CARD_ID, CONF_CONNECTOR_ID, CONF_EVSE_ID, CONF_EVSE_UID, CONF_LOCATION_ID,
-    CONF_DEVICE_TOKEN, CONF_SESSION_TOKEN, DOMAIN,
+    CONF_DEVICE_TOKEN, CONF_SCAN_INTERVAL, CONF_SESSION_TOKEN, DEFAULT_SCAN_INTERVAL, DOMAIN,
 )
 from .models import SessionData, TariffData, number, timestamp
 
@@ -186,12 +186,14 @@ class EFluxCoordinator(DataUpdateCoordinator):
     """Track E-Flux status and serialize session start requests."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: EFluxClient) -> None:
+        self.config = {**entry.data, **entry.options}
         super().__init__(
             hass, logger=logging.getLogger(__name__),
-            name="E-Flux by Road", update_interval=timedelta(seconds=30),
+            name="E-Flux by Road", update_interval=timedelta(
+                seconds=self.config.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+            ),
         )
         self.entry = entry
-        self.config = {**entry.data, **entry.options}
         self.client = client
         self._lock = asyncio.Lock()
         self._refresh_lock = asyncio.Lock()

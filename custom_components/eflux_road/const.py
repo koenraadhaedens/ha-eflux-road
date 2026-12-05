@@ -11,3 +11,6 @@ CONF_LOCATION_ID = "location_id"
 CONF_EVSE_UID = "evse_uid"
 CONF_EVSE_ID = "evse_id"
 CONF_CONNECTOR_ID = "connector_id"
+CONF_SCAN_INTERVAL = "scan_interval"
+DEFAULT_SCAN_INTERVAL = 300
+MIN_SCAN_INTERVAL = 30

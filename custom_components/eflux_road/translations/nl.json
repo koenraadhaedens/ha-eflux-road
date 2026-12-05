@@ -106,10 +106,12 @@
   "options": {
     "step": {
       "init": {
-        "title": "Laadpas en laadpunt wijzigen",
+        "title": "Integratie-instellingen wijzigen",
+        "description": "Stel het uitleesinterval in seconden in (minimaal 30, standaard 300). Een langer interval vermindert API-verkeer, maar vertraagt statusupdates. Veiligheidscontroles bij starten en stoppen blijven ongewijzigd.",
         "data": {
           "card_identifier": "Laadpas",
-          "station": "Laadpunt"
+          "station": "Laadpunt",
+          "scan_interval": "Uitleesinterval (seconden)"
         }
       },
       "manual": {

@@ -14,7 +14,8 @@ from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, Tex
 from .api import EFluxAuthError, EFluxClient, EFluxError, EFluxVerificationRequired
 from .const import (
     CONF_CARD_ID, CONF_CONNECTOR_ID, CONF_EVSE_ID, CONF_EVSE_UID, CONF_LOCATION_ID,
-    CONF_DEVICE_TOKEN, CONF_SESSION_TOKEN, DOMAIN,
+    CONF_DEVICE_TOKEN, CONF_SCAN_INTERVAL, CONF_SESSION_TOKEN, DEFAULT_SCAN_INTERVAL,
+    DOMAIN, MIN_SCAN_INTERVAL,
 )
 from .discovery import cards, location_ids, stations
 
@@ -314,7 +315,7 @@ class EFluxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class EFluxOptionsFlow(config_entries.OptionsFlow):
-    """Change the card and connector without removing the account."""
+    """Change the card, connector and polling interval."""
 
     def __init__(self):
         self._cards = None
@@ -347,19 +348,22 @@ class EFluxOptionsFlow(config_entries.OptionsFlow):
         stations_choices[MANUAL] = ("Handmatig / huidig laadpunt" if self.hass.config.language == "nl"
                                     else "Manual entry / current station")
         if user_input is not None:
-            self._selected = {}
+            self._selected = {CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL]}
             if user_input[CONF_CARD_ID] != MANUAL:
                 self._selected[CONF_CARD_ID] = user_input[CONF_CARD_ID]
             if user_input["station"] != MANUAL:
                 station = self._stations[int(user_input["station"])]
                 self._selected.update({key: station[key] for key in (
                     CONF_EVSE_ID, CONF_EVSE_UID, CONF_LOCATION_ID, CONF_CONNECTOR_ID)})
-            if len(self._selected) == 5:
+            if len(self._selected) == 6:
                 return self._save()
             return await self.async_step_manual()
         return self.async_show_form(step_id="init", data_schema=vol.Schema({
             vol.Required(CONF_CARD_ID, default=current[CONF_CARD_ID]): vol.In(choices),
             vol.Required("station", default=MANUAL): vol.In(stations_choices),
+            vol.Required(CONF_SCAN_INTERVAL, default=current.get(
+                CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL,
+            )): vol.All(int, vol.Range(min=MIN_SCAN_INTERVAL)),
         }))
 
     async def async_step_manual(self, user_input=None):

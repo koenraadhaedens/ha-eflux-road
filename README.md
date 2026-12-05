@@ -197,7 +197,14 @@ in het E-Flux-dashboard; een integratie-update kan die niet geldig maken.
 ## Sessies, kosten en tarieven
 
 De bestaande API-verzoeken staan centraal in `custom_components/eflux_road/api.py`.
-De algemene statusupdate draait iedere 30 seconden. Aanvullende
+De algemene statusupdate draait standaard iedere vijf minuten, ook voor
+bestaande configuraties zonder ingesteld interval. Via **Instellingen >
+Apparaten & diensten > E-Flux by Road > Configureren** kun je het
+**Uitleesinterval (seconden)** aanpassen (minimaal 30, standaard 300).
+De wijziging wordt opgeslagen en de integratie wordt automatisch herladen.
+Een langer interval vermindert API-verkeer, maar vertraagt statusupdates en
+de actualiteit van sensoren. De afzonderlijke veiligheidscontroles bij
+starten en stoppen blijven ongewijzigd. Aanvullende
 sessiegegevens en tarieven hebben eigen uitleesintervallen, zoals hieronder
 beschreven. Uitlezen verstuurt geen start-, stop- of ontgrendelcommando.
 
@@ -241,7 +248,9 @@ laadpasgegevens, het kaartoverzicht en de bedieningsverzoeken gebruiken
 Historie wordt maximaal iedere vijf minuten opgehaald, of iedere minuut
 wanneer er geen gekoppelde MSP-sessie is en de CPO-historie de huidige sessie
 moet identificeren. Tarieven worden iedere vijftien minuten opgehaald en
-details van een gekoppelde actieve sessie iedere minuut. Een
+details van een gekoppelde actieve sessie maximaal iedere minuut. Deze
+gegevens worden tijdens een algemene statusupdate opgehaald; bij een langer
+ingesteld uitleesinterval worden ze dus ook minder vaak ververst. Een
 sessiewissel kan historie eerder verversen. Zoekverzoeken gebruiken pagina's
 van twintig records, met maximaal vijf pagina's per uitlezing. De laatste
 sessie is het eerste passende record met een terminale status of geldige eindtijd in de door

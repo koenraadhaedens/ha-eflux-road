@@ -106,10 +106,12 @@
   "options": {
     "step": {
       "init": {
-        "title": "Change card and charging point",
+        "title": "Change integration settings",
+        "description": "Set the polling interval in seconds (minimum 30, default 300). Longer intervals reduce API traffic but delay status updates. Start and stop safety checks remain unchanged.",
         "data": {
           "card_identifier": "Charge card",
-          "station": "Charging point"
+          "station": "Charging point",
+          "scan_interval": "Polling interval (seconds)"
         }
       },
       "manual": {
